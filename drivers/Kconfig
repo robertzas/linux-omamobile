@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: GPL-2.0
+source "drivers/gxp/Kconfig"
+
 menu "Device Drivers"
 
 # Keep I/O buses first
@@ -130,6 +132,8 @@ source "drivers/accessibility/Kconfig"
 source "drivers/infiniband/Kconfig"
 
 source "drivers/edac/Kconfig"
+
+source "drivers/edgetpu/Kconfig"
 
 source "drivers/rtc/Kconfig"
 
