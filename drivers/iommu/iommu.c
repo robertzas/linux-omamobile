@@ -2058,7 +2058,13 @@ void iommu_set_fault_handler(struct iommu_domain *domain,
 					iommu_fault_handler_t handler,
 					void *token)
 {
-	if (WARN_ON(!domain || domain->cookie_type != IOMMU_COOKIE_NONE))
+	/*
+	 * A driver may replace its own handler, for example when it reuses a
+	 * pooled domain and hands it a new context. Only a domain owned by a
+	 * different cookie type (SVA, DMA) is off limits.
+	 */
+	if (WARN_ON(!domain || (domain->cookie_type != IOMMU_COOKIE_NONE &&
+				domain->cookie_type != IOMMU_COOKIE_FAULT_HANDLER)))
 		return;
 
 	domain->cookie_type = IOMMU_COOKIE_FAULT_HANDLER;
