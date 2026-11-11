@@ -859,7 +859,15 @@
 		tpu_fw_reserved: tpu-fw@93000000 { reg = <0x0 0x93000000 0x1000000>; no-map; };
 		aoc@94000000 { reg = <0x0 0x94000000 0x3000000>; no-map; };
 		xhci-dma@97000000 { reg = <0x0 0x97000000 0x400000>; no-map; };
-		gxp@98000000 { reg = <0x0 0x98000000 0x500000>; no-map; };
+		/* GXP firmware carveout and its shared firmware-data scratchpad. */
+		gxp_fw_reserved: gxp-fw@98000000 {
+			reg = <0x0 0x98000000 0x400000>;
+			no-map;
+		};
+		gxp_scratchpad_reserved: gxp-scratchpad@98400000 {
+			reg = <0x0 0x98400000 0x100000>;
+			no-map;
+		};
 		seclog@c3000000 { reg = <0x0 0xc3000000 0x80000>; no-map; };
 		dss@d8100000 { reg = <0x0 0xd8100000 0x5f20000>; no-map; };
 		cp-rmem1@e8000000 { reg = <0x0 0xe8000000 0x2000000>; no-map; };
@@ -1806,8 +1814,9 @@
 
 		/*
 		 * T6: the GXP DSP that hosts the Tachyon stack (TPU-PLAN.md
-		 * U84). Disabled: drivers/gxp only maps the AUR window and
-		 * reports what it found; the gxp-probe overlay enables it.
+		 * U84). Disabled: drivers/gxp maps the AUR window and registers
+		 * /dev/gxp; a sysfs-gated bring-up powers BLK_AUR and reads the
+		 * revision, and the gxp-probe overlay enables the node.
 		 */
 		gxp: gxp@25c00000 {
 			compatible = "google,gxp";
@@ -1831,6 +1840,9 @@
 			interrupts = <0 0x4f 4>, <0 0x50 4>, <0 0x51 4>, <0 0x52 4>;
 			gsa-device = <&gsa>;
 			tpu-device = <&edgetpu>;
+			samsung,acpm-ipc = <&acpm_ipc>;
+			gxp-fw-region = <&gxp_fw_reserved>;
+			gxp-scratchpad-region = <&gxp_scratchpad_reserved>;
 			gxp-tpu-mbx-offset = <0xc0000>;
 			gxp-memory-per-core = <0x200>;
 			status = "disabled";
