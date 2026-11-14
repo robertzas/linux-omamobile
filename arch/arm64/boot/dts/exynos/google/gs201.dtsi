@@ -1843,8 +1843,20 @@
 			samsung,acpm-ipc = <&acpm_ipc>;
 			gxp-fw-region = <&gxp_fw_reserved>;
 			gxp-scratchpad-region = <&gxp_scratchpad_reserved>;
+			/*
+			 * Stock's property is two cells (<0x0 0xc0000>); the value
+			 * puts the TPU's external mailbox at 0x1cec0000 (the
+			 * GXP_IOVA_EXT_TPU_MBX value), inside janeiro's register
+			 * window. A page offset makes the IOMMU map fail (U190).
+			 */
 			gxp-tpu-mbx-offset = <0xc0000>;
 			gxp-memory-per-core = <0x200>;
+			/* Stock's AUR DVFS pairs: <frequency voltage> (U84). */
+			gcip-dvfs-table-size = <7 2>;
+			gcip-dvfs-table = <0x104028 0x4e>, <0xd2348 0x3a>,
+					  <0xae128 0x28>, <0x88b80 0x1b>,
+					  <0x56ab8 0x14>, <0x3e800 0x10>,
+					  <0x2b750 0xd>;
 			status = "disabled";
 		};
 

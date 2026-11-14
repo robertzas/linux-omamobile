@@ -18,6 +18,8 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
+#include <linux/string.h>
+#include <linux/sysfs.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/regulator/driver.h>
@@ -131,7 +133,10 @@ struct max77759_charger {
 	int irqs[NUM_IRQS];
 	struct mutex lock; /* protects the state below */
 	enum max77759_chgr_mode mode;
-	bool inhibit;	/* charge suspended by the temperature guard */
+	bool inhibit;		/* final state: guard or user inhibit */
+	bool temp_inhibit;	/* charge suspended by the temperature guard */
+	bool user_inhibit;	/* charge suspended by charge_behaviour */
+	bool force_discharge;	/* charge_behaviour forces battery-only operation */
 
 	/* Temperature guard */
 	struct delayed_work guard_work;
@@ -429,6 +434,7 @@ static const enum power_supply_property max77759_charger_props[] = {
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX,
 	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
 };
 
 static int max77759_charger_get_property(struct power_supply *psy,
@@ -463,6 +469,15 @@ static int max77759_charger_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
 		ret = get_input_current_limit(chg);
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		if (chg->force_discharge)
+			pval->intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE;
+		else if (chg->user_inhibit)
+			pval->intval =
+				POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		else
+			pval->intval = POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
+		return 0;
 	default:
 		ret = -EINVAL;
 	}
@@ -471,12 +486,93 @@ static int max77759_charger_get_property(struct power_supply *psy,
 	return ret < 0 ? ret : 0;
 }
 
+static void max77759_charger_apply_inhibit(struct max77759_charger *chg);
+
+static int max77759_charger_set_property(struct power_supply *psy,
+					 enum power_supply_property psp,
+					 const union power_supply_propval *val)
+{
+	struct max77759_charger *chg = power_supply_get_drvdata(psy);
+
+	switch (psp) {
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		if (val->intval != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+		    val->intval !=
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE &&
+		    val->intval !=
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE)
+			return -EINVAL;
+		chg->force_discharge =
+			val->intval ==
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE;
+		chg->user_inhibit =
+			val->intval ==
+			POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		max77759_charger_apply_inhibit(chg);
+		return 0;
+	default:
+		return -EINVAL;
+	}
+}
+
+static ssize_t charge_limit_show(struct device *dev,
+				 struct device_attribute *attr, char *buf)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct max77759_charger *chg = power_supply_get_drvdata(psy);
+	const char *mode = "auto";
+
+	if (chg->force_discharge)
+		mode = "force";
+	else if (chg->user_inhibit)
+		mode = "inhibit";
+
+	return sysfs_emit(buf, "%s\n", mode);
+}
+
+static ssize_t charge_limit_store(struct device *dev,
+				  struct device_attribute *attr,
+				  const char *buf, size_t count)
+{
+	struct power_supply *psy = dev_get_drvdata(dev);
+	struct max77759_charger *chg = power_supply_get_drvdata(psy);
+	bool force = false, inhibit = false;
+
+	if (sysfs_streq(buf, "force")) {
+		force = true;
+		inhibit = true;
+	} else if (sysfs_streq(buf, "inhibit")) {
+		inhibit = true;
+	} else if (!sysfs_streq(buf, "auto")) {
+		return -EINVAL;
+	}
+
+	chg->force_discharge = force;
+	chg->user_inhibit = inhibit;
+	max77759_charger_apply_inhibit(chg);
+
+	return count;
+}
+static DEVICE_ATTR_RW(charge_limit);
+
+static struct attribute *max77759_charger_attrs[] = {
+	&dev_attr_charge_limit.attr,
+	NULL,
+};
+static const struct attribute_group max77759_charger_group = {
+	.attrs = max77759_charger_attrs,
+};
+
 static const struct power_supply_desc max77759_charger_desc = {
 	.name = "max77759-charger",
 	.type = POWER_SUPPLY_TYPE_USB,
 	.properties = max77759_charger_props,
 	.num_properties = ARRAY_SIZE(max77759_charger_props),
 	.get_property = max77759_charger_get_property,
+	.set_property = max77759_charger_set_property,
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+		BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE) |
+		BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_FORCE_DISCHARGE),
 };
 
 /* The mode the hardware gets: buck only while the guard inhibits charging */
@@ -882,15 +978,36 @@ static int guard_read(int *decic, int *uv)
 	return ret;
 }
 
-static void guard_set_inhibit(struct max77759_charger *chg, bool inhibit)
+static void max77759_charger_apply_inhibit(struct max77759_charger *chg)
 {
+	bool inhibit = chg->user_inhibit || chg->temp_inhibit;
+
 	guard(mutex)(&chg->lock);
 
+	if (chg->force_discharge) {
+		if (chg->mode != MAX77759_CHGR_MODE_OFF) {
+			charger_write_mode(chg, MAX77759_CHGR_MODE_OFF);
+			chg->mode = MAX77759_CHGR_MODE_OFF;
+		}
+		chg->inhibit = true;
+		return;
+	}
+
+	if (chg->mode == MAX77759_CHGR_MODE_OFF) {
+		charger_write_mode(chg, MAX77759_CHGR_MODE_CHG_BUCK_ON);
+		chg->mode = MAX77759_CHGR_MODE_CHG_BUCK_ON;
+	}
 	if (chg->inhibit == inhibit)
 		return;
 	chg->inhibit = inhibit;
 	if (chg->mode == MAX77759_CHGR_MODE_CHG_BUCK_ON)
 		charger_write_mode(chg, chg->mode);
+}
+
+static void guard_set_inhibit(struct max77759_charger *chg, bool inhibit)
+{
+	chg->temp_inhibit = inhibit;
+	max77759_charger_apply_inhibit(chg);
 }
 
 /* Back to the limits from the battery description, charging allowed */
@@ -1029,6 +1146,10 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	if (IS_ERR(chg->psy))
 		return dev_err_probe(dev, PTR_ERR(chg->psy),
 				     "Failed to register psy\n");
+
+	ret = devm_device_add_group(&chg->psy->dev, &max77759_charger_group);
+	if (ret)
+		return dev_err_probe(dev, ret, "Failed to add charge_limit\n");
 
 	if (default_ilim_ua > CHG_DEFAULT_ILIM_MAX_UA) {
 		dev_warn(dev, "default_ilim_ua %u too high, using %u\n",

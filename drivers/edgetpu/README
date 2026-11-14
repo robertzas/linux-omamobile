@@ -1,0 +1,43 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+Edge TPU (Abrolhos / Janeiro) driver
+====================================
+
+Source: kernel/google-modules/edgetpu/janeiro, branch
+android-gs-pantah-6.1-android16, commit ae39d75 (GPL-2.0). That tree is
+Google's gs201 chip configuration plus the shared Abrolhos framework. It is
+not upstream code and this tree does not aim to upstream it; keep the notices
+and this provenance with the files.
+
+Ported into linux-omarchy-mobile 7.3-rc6 on branch omamobile-tpu. Local
+changes, on top of the source above:
+
+- API churn for 6.1 -> 7.3: platform remove returns void, thermal cooling
+  registration with the id, fd_file(), noop_llseek, vmalloc.h, the one-argument
+  eventfd_signal(), dma_fence lock helpers and the void
+  dma_fence_signal_locked(), MODULE_IMPORT_NS("DMA_BUF"), the domain fault
+  handler through iommu_set_fault_handler(), GFP_KERNEL for iommu_map*,
+  iommu_paging_domain_alloc(), a NULL attach handle for the PASID attach, and
+  the vzalloc/vfree headers.
+- Stubs for drivers this tree does not have: BCL is off with a local bcl.h,
+  BTS and Exynos PM QoS use their inline no-ops, SSCOREDUMP is not
+  registered, and the vendor TMU pause hook is a no-op in
+  edgetpu-vendor-stubs.c.
+- GSA: the firmware load/unload/send calls are Google's interface in
+  include/linux/gsa/gsa_tpu.h, implemented in drivers/soc/google/gsa.c. With
+  CONFIG_GOOGLE_GSA off they return -EOPNOTSUPP. Do not add a fallback header
+  under drivers/edgetpu/ again: it would shadow the real interface and
+  janeiro.ko would no longer bind to google-gsa.
+- ACPM: the setters are still no-ops (mobile-pm.h), because our ACPM API
+  needs a handle and channel for the TPU domain that the vendor's global API
+  hides. The TPU cannot be powered until that shim lands; see
+  device/cheetah/TPU-PLAN.md T3.
+
+Build: CONFIG_EDGETPU_FRAMEWORK=m and CONFIG_JANEIRO=m give janeiro.ko; the
+module depends on gsa (and gsa on trusty-ipc). The driver requests
+google/edgetpu-janeiro.fw. That signed image is Google's: never commit it,
+and let tools/extract-vendor-firmware copy it from the user's own factory
+image.
+
+On the phone the TPU node stays disabled and janeiro is blacklisted until
+TPU-PLAN.md T4; the module must not autoload from a DT node.

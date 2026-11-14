@@ -34,6 +34,7 @@
 #include "edgetpu-dram.h"
 #include "edgetpu-firmware.h"
 #include "edgetpu-internal.h"
+#include "edgetpu-iremap-pool.h"
 #include "edgetpu-kci.h"
 #include "edgetpu-mapping.h"
 #include "edgetpu-pm.h"
@@ -1065,39 +1066,204 @@ DEFINE_DEBUGFS_ATTRIBUTE(fops_wakelock, NULL, edgetpu_pm_debugfs_set_wakelock,
 			 "%llu\n");
 
 /*
- * Development hook: send one raw KCI command with a small coherent buffer as
- * its DMA descriptor. The KCI command set has no setup command (the enum skips
- * code 6) and userspace cannot reach KCI at all, so this is the only way to
- * test the one code the header leaves out. Write the code to the file; the
- * return value is the firmware's response code (or -errno), also logged.
+ * Development hooks: send one raw KCI command with a coherent buffer as its
+ * DMA descriptor, optionally carrying a payload. The KCI command set has no
+ * setup command (the enum skips code 6) and userspace cannot reach KCI at
+ * all, so this is the only way to test the one code the header leaves out.
+ * Write the payload to kci_payload (up to EDGETPU_KCI_PAYLOAD_MAX), then the code to
+ * kci_send; the return value is the firmware's response code (or -errno),
+ * also logged.
  */
+#define EDGETPU_KCI_PAYLOAD_MAX (16 * PAGE_SIZE)
+static u8 edgetpu_kci_payload[EDGETPU_KCI_PAYLOAD_MAX];
+static size_t edgetpu_kci_payload_len;
+
+/* The last command's DMA buffer, so userspace can read what the firmware wrote. */
+static u8 edgetpu_kci_result[PAGE_SIZE];
+static size_t edgetpu_kci_result_len;
+
+/* The last send's return code, so a size sweep need not read dmesg each time. */
+static int edgetpu_kci_last_result;
+static int edgetpu_kci_last_get(void *data, u64 *val)
+{
+	*val = (u64)(s64)edgetpu_kci_last_result;
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_last, edgetpu_kci_last_get, NULL, "%lld\n");
+
+/*
+ * K2 fault injection: when set, the door names this address instead of its own
+ * allocation, so a send can fault the TPU's IOMMU on purpose. Test builds only.
+ */
+static u64 edgetpu_kci_addr_override;
+static int edgetpu_kci_addr_get(void *data, u64 *val)
+{
+	*val = edgetpu_kci_addr_override;
+	return 0;
+}
+static int edgetpu_kci_addr_set(void *data, u64 val)
+{
+	edgetpu_kci_addr_override = val;
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_addr, edgetpu_kci_addr_get, edgetpu_kci_addr_set,
+			 "%llx\n");
+
+/* Send with the kci_scratch allocation as the command's DMA descriptor. */
+static bool edgetpu_kci_dma_scratch;
+
+/* One persistent scratch range for a firmware setup test, kept allocated so
+ * the firmware can use it after the KCI command that named it. Writing a new
+ * size frees the previous range first.
+ */
+static struct edgetpu_coherent_mem edgetpu_kci_scratch;
+static bool edgetpu_kci_scratch_allocated;
+
+static int edgetpu_kci_scratch_set(void *data, u64 val)
+{
+	struct edgetpu_dev *etdev = data;
+	struct edgetpu_coherent_mem mem = {0};
+	size_t size = val ? (size_t)val : PAGE_SIZE;
+	int ret;
+
+	if (!etdev->kci)
+		return -ENODEV;
+	if (size > 64 * 1024 * 1024)
+		return -EINVAL;
+	if (edgetpu_kci_scratch_allocated) {
+		edgetpu_iremap_free(etdev, &edgetpu_kci_scratch,
+				    EDGETPU_CONTEXT_KCI);
+		edgetpu_kci_scratch_allocated = false;
+	}
+	ret = edgetpu_iremap_alloc(etdev, size, &mem,
+				   EDGETPU_CONTEXT_KCI);
+	if (ret)
+		return ret;
+	memset(mem.vaddr, 0, mem.size);
+	edgetpu_kci_scratch = mem;
+	edgetpu_kci_scratch_allocated = true;
+	etdev_info(etdev, "kci_scratch size %zu tpu_addr %#llx\n",
+		   size, (unsigned long long)mem.tpu_addr);
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_scratch, NULL, edgetpu_kci_scratch_set,
+			 "%llu\n");
+
+static ssize_t edgetpu_kci_payload_write(struct file *file,
+					 const char __user *ubuf,
+					 size_t len, loff_t *ppos)
+{
+	if (len > sizeof(edgetpu_kci_payload))
+		return -E2BIG;
+	if (copy_from_user(edgetpu_kci_payload, ubuf, len))
+		return -EFAULT;
+	edgetpu_kci_payload_len = len;
+	return len;
+}
+
+static const struct file_operations kci_payload_ops = {
+	.write = edgetpu_kci_payload_write,
+	.owner = THIS_MODULE,
+	.llseek = noop_llseek,
+};
+
 static int edgetpu_kci_debugfs_send(void *data, u64 val)
 {
 	struct edgetpu_dev *etdev = data;
 	struct edgetpu_command_element cmd = {0};
-	struct edgetpu_coherent_mem mem = {0};
+	struct edgetpu_coherent_mem page = {0};
+	struct edgetpu_coherent_mem *mem = &page;
+	size_t len = edgetpu_kci_payload_len;
+	size_t alloc_size;
+	bool own = true;
+	u32 size;
 	int ret;
 
 	if (!etdev->kci)
 		return -ENODEV;
 	if (val > 0xffff)
 		return -EINVAL;
-	ret = edgetpu_alloc_coherent(etdev, PAGE_SIZE, &mem,
-				     EDGETPU_CONTEXT_DOMAIN_TOKEN);
-	if (ret)
-		return ret;
-	memset(mem.vaddr, 0, PAGE_SIZE);
+	/*
+	 * Some commands validate the descriptor's size against the buffer the
+	 * firmware was given, so a caller can send with the whole scratch
+	 * allocation (kci_dma) instead of the one-page payload buffer.
+	 */
+	if (edgetpu_kci_dma_scratch && edgetpu_kci_scratch_allocated) {
+		mem = &edgetpu_kci_scratch;
+		own = false;
+	} else {
+		/*
+		 * The firmware only accepts a DMA descriptor inside its own
+		 * address window. KCI's own buffers use the iremap pool
+		 * (0x101xxxxx); a plain coherent allocation lands at
+		 * 0xfffxxxxx and every command that touches it is refused.
+		 */
+		/* The descriptor may name more than a page (KCI 16 is larger than 4 KiB). */
+		alloc_size = len > PAGE_SIZE ?
+			PAGE_SIZE * DIV_ROUND_UP(len, PAGE_SIZE) : PAGE_SIZE;
+		ret = edgetpu_iremap_alloc(etdev, alloc_size, &page,
+					   EDGETPU_CONTEXT_KCI);
+		if (ret)
+			return ret;
+	}
+	memset(mem->vaddr, 0, mem->size);
+	if (len)
+		memcpy(mem->vaddr, edgetpu_kci_payload,
+		       min_t(size_t, len, mem->size));
 	cmd.code = (u16)val;
-	cmd.dma.address = mem.tpu_addr;
-	cmd.dma.size = 16;
+	cmd.dma.address = edgetpu_kci_addr_override ?
+		edgetpu_kci_addr_override : mem->tpu_addr;
+	size = own ? (len ? len : 16) : (u32)mem->size;
+	cmd.dma.size = size;
 	ret = edgetpu_kci_send_cmd(etdev->kci, &cmd);
-	etdev_info(etdev, "kci_send code %llu tpu_addr %#llx -> %d\n",
-		   val, (unsigned long long)mem.tpu_addr, ret);
-	edgetpu_free_coherent(etdev, &mem, EDGETPU_CONTEXT_DOMAIN_TOKEN);
+	edgetpu_kci_last_result = ret;
+	/*
+	 * Bring-up: keep what the firmware wrote so kci_result can hand it back.
+	 * The buffer is coherent and the send is synchronous.
+	 */
+	edgetpu_kci_result_len =
+		min_t(size_t, mem->size, sizeof(edgetpu_kci_result));
+	memcpy(edgetpu_kci_result, mem->vaddr, edgetpu_kci_result_len);
+	etdev_info(etdev,
+		   "kci_send code %llu tpu_addr %#llx size %u len %zu -> %d\n",
+		   val, (unsigned long long)mem->tpu_addr, size, len, ret);
+	if (own)
+		edgetpu_iremap_free(etdev, &page, EDGETPU_CONTEXT_KCI);
 	return ret;
 }
 DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_send, NULL, edgetpu_kci_debugfs_send,
 			 "%llu\n");
+
+/*
+ * Development hook: when set, kci_send uses the kci_scratch allocation as the
+ * command's DMA descriptor (address and size) instead of its own page.
+ */
+static int edgetpu_kci_dma_set(void *data, u64 val)
+{
+	edgetpu_kci_dma_scratch = val != 0;
+	return 0;
+}
+DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_dma, NULL, edgetpu_kci_dma_set,
+			 "%llu\n");
+
+static ssize_t edgetpu_kci_result_read(struct file *file, char __user *ubuf,
+				       size_t count, loff_t *ppos)
+{
+	if (*ppos >= edgetpu_kci_result_len)
+		return 0;
+	if (count > edgetpu_kci_result_len - *ppos)
+		count = edgetpu_kci_result_len - *ppos;
+	if (copy_to_user(ubuf, edgetpu_kci_result + *ppos, count))
+		return -EFAULT;
+	*ppos += count;
+	return count;
+}
+
+static const struct file_operations kci_result_ops = {
+	.read = edgetpu_kci_result_read,
+	.owner = THIS_MODULE,
+	.llseek = default_llseek,
+};
 
 static void edgetpu_fs_setup_debugfs(struct edgetpu_dev *etdev)
 {
@@ -1114,6 +1280,18 @@ static void edgetpu_fs_setup_debugfs(struct edgetpu_dev *etdev)
 			    &fops_wakelock);
 	debugfs_create_file("kci_send", 0200, etdev->d_entry, etdev,
 			    &fops_kci_send);
+	debugfs_create_file("kci_last", 0444, etdev->d_entry, etdev,
+			    &fops_kci_last);
+	debugfs_create_file("kci_addr", 0600, etdev->d_entry, etdev,
+			    &fops_kci_addr);
+	debugfs_create_file("kci_payload", 0200, etdev->d_entry, etdev,
+			    &kci_payload_ops);
+	debugfs_create_file("kci_scratch", 0200, etdev->d_entry, etdev,
+			    &fops_kci_scratch);
+	debugfs_create_file("kci_dma", 0200, etdev->d_entry, etdev,
+			    &fops_kci_dma);
+	debugfs_create_file("kci_result", 0444, etdev->d_entry, etdev,
+			    &kci_result_ops);
 #ifndef EDGETPU_FEATURE_MOBILE
 	debugfs_create_file("statusregs", 0440, etdev->d_entry, etdev,
 			    &statusregs_ops);
@@ -1269,6 +1447,29 @@ static const struct attribute_group edgetpu_attr_group = {
 	.attrs = edgetpu_dev_attrs,
 };
 
+/*
+ * The vendor NNAPI DBA HAL builds "<class device>/chip_model" from the edgetpu
+ * class and reads the chip version from it. With the attribute missing it
+ * aborts with "Unknown chip_version found from device" in its predictor path,
+ * before the firmware's one-time setup, which only that HAL performs
+ * (TPU-HISTORY U278). Report the model its CSR config names for this silicon.
+ */
+static ssize_t chip_model_show(struct device *dev,
+			       struct device_attribute *attr, char *buf)
+{
+	return scnprintf(buf, PAGE_SIZE, "janeiro_a0\n");
+}
+static DEVICE_ATTR_RO(chip_model);
+
+static struct attribute *edgetpu_class_attrs[] = {
+	&dev_attr_chip_model.attr,
+	NULL,
+};
+
+static const struct attribute_group edgetpu_class_attr_group = {
+	.attrs = edgetpu_class_attrs,
+};
+
 const struct file_operations edgetpu_fops = {
 	.owner = THIS_MODULE,
 	.llseek = noop_llseek,
@@ -1311,6 +1512,11 @@ static int edgeptu_fs_add_interface(struct edgetpu_dev *etdev, struct edgetpu_de
 		return ret;
 	}
 
+	ret = device_add_group(etiface->etcdev, &edgetpu_class_attr_group);
+	if (ret)
+		dev_warn(etdev->dev, "%s: chip_model attribute failed: %d\n",
+			 dev_name, ret);
+
 	if (etiparams->name)
 		etiface->d_entry =
 			debugfs_create_symlink(etiparams->name, edgetpu_debugfs_dir,
@@ -1351,6 +1557,7 @@ void edgetpu_fs_remove(struct edgetpu_dev *etdev)
 		struct edgetpu_dev_iface *etiface = &etdev->etiface[i];
 
 		debugfs_remove(etiface->d_entry);
+		device_remove_group(etiface->etcdev, &edgetpu_class_attr_group);
 		device_destroy(edgetpu_class, etiface->devno);
 		etiface->etcdev = NULL;
 		cdev_del(&etiface->cdev);
