@@ -102,6 +102,10 @@ get_domain_by_context_id(struct edgetpu_dev *etdev,
 	/* Fall back to default domain. */
 	if (!domain)
 		domain = iommu_get_domain_for_dev(dev);
+	/* Bring-up: which domain a mapping is programmed into (U550). */
+	etdev_info(etdev,
+		   "domain lookup: ctx %#x pasid %u domain %px default %px\n",
+		   ctx_id, pasid, domain, iommu_get_domain_for_dev(dev));
 	return domain;
 }
 
@@ -365,6 +369,12 @@ int edgetpu_mmu_map(struct edgetpu_dev *etdev, struct edgetpu_mapping *map,
 		return -ENOSPC;
 	map->sgt.nents = ret;
 	iova = sg_dma_address(map->sgt.sgl);
+	etdev_info(etdev,
+		   "mmu_map: ctx %#x host %#llx iova %#llx size %zu nents %u orig %u flags %#x dir %d domain %px default %px mirror %d\n",
+		   context_id, (unsigned long long)map->host_address,
+		   (unsigned long long)iova, params.size, map->sgt.nents,
+		   map->sgt.orig_nents, map->flags, map->dir, params.domain,
+		   default_domain, params.domain != default_domain);
 
 	/*
 	 * All mappings get added to the default domain by the call to
@@ -707,6 +717,7 @@ int edgetpu_mmu_attach_domain(struct edgetpu_dev *etdev,
 
 	etiommu->domains[pasid] = domain;
 	etdomain->pasid = pasid;
+	etdev_info(etdev, "attach domain: pasid %d domain %px\n", pasid, domain);
 	return 0;
 }
 
