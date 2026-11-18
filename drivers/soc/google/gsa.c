@@ -10,10 +10,11 @@
  * 0 on the AP side.
  *
  * The GSA authenticates and loads the AoC (audio and sensor DSP) firmware
- * (gsa_load_aoc_fw_image(), mailbox command 90). AoC state commands
- * (gsa_send_aoc_cmd()) go to the Trusty service
- * com.android.trusty.gsa.hwmgr.aoc, as in Google's kernels, when the
- * driver is built with CONFIG_GOOGLE_GSA_TRUSTY.
+ * (gsa_load_aoc_fw_image(), mailbox command 90) and the Edge TPU's
+ * (gsa_load_tpu_fw_image(), command 50). Their state commands
+ * (gsa_send_aoc_cmd(), gsa_send_tpu_cmd()) go to the Trusty services
+ * com.android.trusty.gsa.hwmgr.aoc and com.android.trusty.gsa.hwmgr.tpu, as
+ * in Google's kernels, when the driver is built with CONFIG_GOOGLE_GSA_TRUSTY.
  *
  * While the GSA reads an image header by DMA, its stage-2 MPU (S2MPU) must
  * let it through. On stock Android the hypervisor programs that S2MPU each
@@ -46,6 +47,7 @@
 #include <linux/completion.h>
 #include <linux/debugfs.h>
 #include <linux/dma-mapping.h>
+#include <linux/gsa/gsa_tpu.h>
 #include <linux/interrupt.h>
 #include <linux/io.h>
 #include <linux/jiffies.h>
@@ -76,6 +78,10 @@
 #define GSA_MB_CMD_RSP			BIT(31)
 
 /* Commands (gsa_mbox.h, enum gsa_mbox_cmd) */
+#define GSA_MB_CMD_AUTH_IMAGE		1
+#define GSA_MB_CMD_LOAD_TPU_FW_IMG	50
+#define GSA_MB_CMD_TPU_CMD		51
+#define GSA_MB_CMD_UNLOAD_TPU_FW_IMG	52
 #define GSA_MB_CMD_LOAD_AOC_FW_IMG	90
 #define GSA_MB_CMD_AOC_CMD		91
 #define GSA_MB_CMD_UNLOAD_AOC_FW_IMG	92
@@ -108,11 +114,16 @@ static bool aoc_cmd_mbox;
 module_param(aoc_cmd_mbox, bool, 0444);
 MODULE_PARM_DESC(aoc_cmd_mbox, "Send AoC state commands on the mailbox (cmd 91) instead of through Trusty");
 
+static bool tpu_cmd_mbox;
+module_param(tpu_cmd_mbox, bool, 0444);
+MODULE_PARM_DESC(tpu_cmd_mbox, "Send TPU commands on the mailbox (cmd 51/52) instead of through Trusty");
+
 static bool s2mpu_probe;
 module_param(s2mpu_probe, bool, 0444);
 MODULE_PARM_DESC(s2mpu_probe, "Expose s2mpu_ctrl0 (read under a GSA wakelock) in debugfs");
 
 #if IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY)
+#define HWMGR_TPU_PORT			"com.android.trusty.gsa.hwmgr.tpu"
 #define HWMGR_AOC_PORT			"com.android.trusty.gsa.hwmgr.aoc"
 #define HWMGR_CMD_RESP			BIT(31)
 #define HWMGR_CMD_STATE_CMD		1
@@ -124,6 +135,7 @@ MODULE_PARM_DESC(s2mpu_probe, "Expose s2mpu_ctrl0 (read under a GSA wakelock) in
 
 struct gsa_tz {
 	struct device *dev;
+	const char *port;		/* hwmgr service name */
 	struct tipc_chan *chan;
 	struct mutex req_lock;		/* one request at a time */
 	struct mutex rsp_lock;		/* rsp_* against the callback */
@@ -146,7 +158,8 @@ struct gsa {
 	unsigned int wake_count;
 	bool wedged;
 #if IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY)
-	struct gsa_tz tz;
+	struct gsa_tz tz;		/* hwmgr.aoc */
+	struct gsa_tz tz_tpu;		/* hwmgr.tpu */
 #endif
 };
 
@@ -343,21 +356,15 @@ static void gsa_s2mpu_restore(struct gsa *gsa, u32 ctrl0)
 		writel(ctrl0, gsa->s2mpu + S2MPU_CTRL0);
 }
 
-/**
- * gsa_load_aoc_fw_image() - authenticate and load an AoC firmware image
- * @dev: the GSA device, from gsa_get_device()
- * @header: DMA address (for the GSA device) of the 4 KiB image header
- * @body: physical address of the image body, at its load address
- *
+/*
+ * Authenticate and load a firmware image (AoC or TPU) through the mailbox.
+ * The 4 KiB header goes at @header, the body at @body, its load address.
  * On success the GSA has locked the body: the AP must not access it any
  * more.
- *
- * Return: 0 on success, negative error otherwise.
  */
-int gsa_load_aoc_fw_image(struct device *dev, dma_addr_t header,
-			  phys_addr_t body)
+static int gsa_load_image(struct gsa *gsa, u32 cmd, const char *name,
+			  dma_addr_t header, phys_addr_t body)
 {
-	struct gsa *gsa = dev_get_drvdata(dev);
 	u32 req[4], err, ctrl0;
 	int ret;
 
@@ -373,13 +380,15 @@ int gsa_load_aoc_fw_image(struct device *dev, dma_addr_t header,
 
 	ctrl0 = gsa_s2mpu_open(gsa);
 
-	dev_info(dev, "loading AoC image: header %pad body %pa\n", &header, &body);
-	ret = gsa_cmd_timeout(gsa, GSA_MB_CMD_LOAD_AOC_FW_IMG, req, 4, NULL, 0,
-			      &err, GSA_LOAD_TIMEOUT_MS);
+	dev_info(gsa->dev, "loading %s image: header %pad body %pa\n", name,
+		 &header, &body);
+	ret = gsa_cmd_timeout(gsa, cmd, req, 4, NULL, 0, &err,
+			      GSA_LOAD_TIMEOUT_MS);
 	if (ret > 0)
 		ret = 0;
 	if (ret)
-		dev_err(dev, "AoC image load failed: %d (gsa err %u)\n", ret, err);
+		dev_err(gsa->dev, "%s image load failed: %d (gsa err %u)\n",
+			name, ret, err);
 
 	gsa_s2mpu_restore(gsa, ctrl0);
 	gsa_wake_put(gsa);
@@ -387,14 +396,72 @@ out:
 	mutex_unlock(&gsa->wake_lock);
 	return ret;
 }
+
+/**
+ * gsa_load_aoc_fw_image() - authenticate and load an AoC firmware image
+ * @dev: the GSA device, from gsa_get_device()
+ * @header: DMA address (for the GSA device) of the 4 KiB image header
+ * @body: physical address of the image body, at its load address
+ *
+ * On success the GSA has locked the body: the AP must not access it any
+ * more.
+ *
+ * Return: 0 on success, negative error otherwise.
+ */
+int gsa_load_aoc_fw_image(struct device *dev, dma_addr_t header,
+			  phys_addr_t body)
+{
+	return gsa_load_image(dev_get_drvdata(dev), GSA_MB_CMD_LOAD_AOC_FW_IMG,
+			      "AoC", header, body);
+}
 EXPORT_SYMBOL_GPL(gsa_load_aoc_fw_image);
 
-static int gsa_mbox_aoc_cmd(struct gsa *gsa, u32 cmd)
+/**
+ * gsa_load_tpu_fw_image() - authenticate and load an Edge TPU firmware image
+ * @dev: the GSA device, from the TPU node's gsa-device phandle
+ * @header: DMA address (for the GSA device) of the 4 KiB image header
+ * @body: physical address of the image body, at its load address
+ *
+ * On success the GSA has locked the body: the AP must not access it any
+ * more.
+ *
+ * Return: 0 on success, negative error otherwise.
+ */
+int gsa_load_tpu_fw_image(struct device *dev, dma_addr_t header,
+			  phys_addr_t body)
+{
+	return gsa_load_image(dev_get_drvdata(dev), GSA_MB_CMD_LOAD_TPU_FW_IMG,
+			      "TPU", header, body);
+}
+EXPORT_SYMBOL_GPL(gsa_load_tpu_fw_image);
+
+/**
+ * gsa_authenticate_image() - authenticate a DSP firmware image
+ * @dev: the GSA device
+ * @header: DMA address (for the GSA device) of the 4 KiB image header
+ * @body: physical address of the image body, at its load address
+ *
+ * This is the generic command the GXP driver uses (stock gsa.ko's
+ * gsa_authenticate_image, command 1), with the same four-word header/body
+ * request as the AoC and TPU loaders. On success the GSA has authenticated
+ * the body; the caller then loads the ELF segments.
+ *
+ * Return: 0 on success, negative error otherwise.
+ */
+int gsa_authenticate_image(struct device *dev, dma_addr_t header,
+			   phys_addr_t body)
+{
+	return gsa_load_image(dev_get_drvdata(dev), GSA_MB_CMD_AUTH_IMAGE,
+			      "DSP", header, body);
+}
+EXPORT_SYMBOL_GPL(gsa_authenticate_image);
+
+static int gsa_mbox_state_cmd(struct gsa *gsa, u32 mb_cmd, u32 cmd)
 {
 	u32 rsp = 0, err;
 	int ret;
 
-	ret = gsa_cmd(gsa, GSA_MB_CMD_AOC_CMD, &cmd, 1, &rsp, 1, &err);
+	ret = gsa_cmd(gsa, mb_cmd, &cmd, 1, &rsp, 1, &err);
 	if (ret < 0)
 		return ret;
 	if (ret < 1)
@@ -457,7 +524,7 @@ static int gsa_tz_connect(struct gsa_tz *tz)
 		return PTR_ERR(chan);
 
 	reinit_completion(&tz->reply);
-	ret = tipc_chan_connect(chan, HWMGR_AOC_PORT);
+	ret = tipc_chan_connect(chan, tz->port);
 	if (ret < 0)
 		goto err;
 
@@ -470,7 +537,7 @@ static int gsa_tz_connect(struct gsa_tz *tz)
 	}
 
 	tz->chan = chan;
-	dev_info(tz->dev, "TZ: %s connected\n", HWMGR_AOC_PORT);
+	dev_info(tz->dev, "TZ: %s connected\n", tz->port);
 	return 0;
 err:
 	tipc_chan_destroy(chan);
@@ -542,7 +609,7 @@ out:
 	return ret;
 }
 
-static int gsa_tz_aoc_cmd(struct gsa *gsa, u32 cmd)
+static int gsa_tz_state_cmd(struct gsa_tz *tz, u32 cmd)
 {
 	struct {
 		u32 hdr_cmd;
@@ -555,22 +622,22 @@ static int gsa_tz_aoc_cmd(struct gsa *gsa, u32 cmd)
 	} rsp = { };
 	int ret;
 
-	ret = gsa_tz_xchg(&gsa->tz, &req, sizeof(req), &rsp, sizeof(rsp));
+	ret = gsa_tz_xchg(tz, &req, sizeof(req), &rsp, sizeof(rsp));
 	if (ret < 0)
 		return ret;
 	if (ret != sizeof(rsp) || rsp.hdr_cmd != (req.hdr_cmd | HWMGR_CMD_RESP)) {
-		dev_err(gsa->dev, "TZ: bad reply (len %d, cmd 0x%08x)\n",
+		dev_err(tz->dev, "TZ: bad reply (len %d, cmd 0x%08x)\n",
 			ret, rsp.hdr_cmd);
 		return -EIO;
 	}
 	if (rsp.err) {
-		dev_err(gsa->dev, "TZ: AoC cmd %u: err %u\n", cmd, rsp.err);
+		dev_err(tz->dev, "TZ: cmd %u: err %u\n", cmd, rsp.err);
 		return -EIO;
 	}
 	return rsp.state;
 }
 
-static int gsa_tz_aoc_unload(struct gsa *gsa)
+static int gsa_tz_unload_img(struct gsa_tz *tz)
 {
 	u32 req = HWMGR_CMD_UNLOAD_IMG;
 	struct {
@@ -579,12 +646,32 @@ static int gsa_tz_aoc_unload(struct gsa *gsa)
 	} rsp = { };
 	int ret;
 
-	ret = gsa_tz_xchg(&gsa->tz, &req, sizeof(req), &rsp, sizeof(rsp));
+	ret = gsa_tz_xchg(tz, &req, sizeof(req), &rsp, sizeof(rsp));
 	if (ret < 0)
 		return ret;
 	if (ret != sizeof(rsp) || rsp.hdr_cmd != (req | HWMGR_CMD_RESP) || rsp.err)
 		return -EIO;
 	return 0;
+}
+
+static int gsa_tz_aoc_cmd(struct gsa *gsa, u32 cmd)
+{
+	return gsa_tz_state_cmd(&gsa->tz, cmd);
+}
+
+static int gsa_tz_aoc_unload(struct gsa *gsa)
+{
+	return gsa_tz_unload_img(&gsa->tz);
+}
+
+static int gsa_tz_tpu_cmd(struct gsa *gsa, u32 cmd)
+{
+	return gsa_tz_state_cmd(&gsa->tz_tpu, cmd);
+}
+
+static int gsa_tz_tpu_unload(struct gsa *gsa)
+{
+	return gsa_tz_unload_img(&gsa->tz_tpu);
 }
 #else
 static int gsa_tz_aoc_cmd(struct gsa *gsa, u32 cmd)
@@ -593,6 +680,16 @@ static int gsa_tz_aoc_cmd(struct gsa *gsa, u32 cmd)
 }
 
 static int gsa_tz_aoc_unload(struct gsa *gsa)
+{
+	return -EOPNOTSUPP;
+}
+
+static int gsa_tz_tpu_cmd(struct gsa *gsa, u32 cmd)
+{
+	return -EOPNOTSUPP;
+}
+
+static int gsa_tz_tpu_unload(struct gsa *gsa)
 {
 	return -EOPNOTSUPP;
 }
@@ -611,7 +708,7 @@ int gsa_send_aoc_cmd(struct device *dev, u32 cmd)
 	int ret;
 
 	if (aoc_cmd_mbox)
-		ret = gsa_mbox_aoc_cmd(gsa, cmd);
+		ret = gsa_mbox_state_cmd(gsa, GSA_MB_CMD_AOC_CMD, cmd);
 	else
 		ret = gsa_tz_aoc_cmd(gsa, cmd);
 
@@ -649,6 +746,58 @@ int gsa_unload_aoc_fw_image(struct device *dev)
 	return ret;
 }
 EXPORT_SYMBOL_GPL(gsa_unload_aoc_fw_image);
+
+/**
+ * gsa_send_tpu_cmd() - run a TPU management command (GSA_TPU_*)
+ * @dev: the GSA device, from the TPU node's gsa-device phandle
+ * @cmd: the command
+ *
+ * Return: the new TPU state (GSA_TPU_STATE_*) or a negative error.
+ */
+int gsa_send_tpu_cmd(struct device *dev, enum gsa_tpu_cmd cmd)
+{
+	struct gsa *gsa = dev_get_drvdata(dev);
+	int ret;
+
+	if (tpu_cmd_mbox)
+		ret = gsa_mbox_state_cmd(gsa, GSA_MB_CMD_TPU_CMD, cmd);
+	else
+		ret = gsa_tz_tpu_cmd(gsa, cmd);
+
+	dev_info(dev, "TPU cmd %u (%s): %d\n", cmd,
+		 tpu_cmd_mbox ? "mailbox" : "Trusty", ret);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(gsa_send_tpu_cmd);
+
+/**
+ * gsa_unload_tpu_fw_image() - unlock and unload the Edge TPU image
+ * @dev: the GSA device, from the TPU node's gsa-device phandle
+ *
+ * The TPU must be shut down first (GSA_TPU_SHUTDOWN). Afterwards the GSA no
+ * longer protects the carve-out.
+ *
+ * Return: 0 on success, negative error otherwise.
+ */
+int gsa_unload_tpu_fw_image(struct device *dev)
+{
+	struct gsa *gsa = dev_get_drvdata(dev);
+	u32 err;
+	int ret;
+
+	if (tpu_cmd_mbox) {
+		ret = gsa_cmd(gsa, GSA_MB_CMD_UNLOAD_TPU_FW_IMG, NULL, 0, NULL, 0,
+			      &err);
+		if (ret > 0)
+			ret = 0;
+	} else {
+		ret = gsa_tz_tpu_unload(gsa);
+	}
+	dev_info(dev, "TPU unload (%s): %d\n",
+		 tpu_cmd_mbox ? "mailbox" : "Trusty", ret);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(gsa_unload_tpu_fw_image);
 
 /**
  * gsa_get_device() - find the GSA a client's "google,gsa" property names
@@ -786,9 +935,15 @@ static int gsa_probe(struct platform_device *pdev)
 	init_completion(&gsa->rsp);
 #if IS_ENABLED(CONFIG_GOOGLE_GSA_TRUSTY)
 	gsa->tz.dev = dev;
+	gsa->tz.port = HWMGR_AOC_PORT;
 	mutex_init(&gsa->tz.req_lock);
 	mutex_init(&gsa->tz.rsp_lock);
 	init_completion(&gsa->tz.reply);
+	gsa->tz_tpu.dev = dev;
+	gsa->tz_tpu.port = HWMGR_TPU_PORT;
+	mutex_init(&gsa->tz_tpu.req_lock);
+	mutex_init(&gsa->tz_tpu.rsp_lock);
+	init_completion(&gsa->tz_tpu.reply);
 #endif
 
 	gsa->base = devm_platform_ioremap_resource(pdev, 0);
@@ -851,13 +1006,15 @@ static void gsa_remove(struct platform_device *pdev)
 	mutex_lock(&gsa->tz.req_lock);
 	gsa_tz_close(&gsa->tz);
 	mutex_unlock(&gsa->tz.req_lock);
+	mutex_lock(&gsa->tz_tpu.req_lock);
+	gsa_tz_close(&gsa->tz_tpu);
+	mutex_unlock(&gsa->tz_tpu.req_lock);
 #endif
 	writel(0xffff, gsa->base + MBOX_INTMR0);
 }
 
 static const struct of_device_id gsa_of_match[] = {
 	{ .compatible = "google,gs201-gsa" },
-	{ .compatible = "google,zumapro-gsa" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, gsa_of_match);
