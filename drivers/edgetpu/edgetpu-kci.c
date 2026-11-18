@@ -691,7 +691,7 @@ int edgetpu_kci_push_cmd(struct edgetpu_kci *kci,
 	/* triggers doorbell */
 	EDGETPU_MAILBOX_CMD_QUEUE_WRITE_SYNC(kci->mailbox, doorbell_set, 1);
 	etdev_info(kci->mailbox->etdev,
-		   "KCI tx code %u seq %u tail %u head %u\n",
+		   "KCI tx code %u seq %llu tail %u head %u\n",
 		   cmd->code, cmd->seq, tail,
 		   EDGETPU_MAILBOX_CMD_QUEUE_READ(kci->mailbox, head));
 	/* bumps sequence number after the command is sent */
@@ -731,7 +731,7 @@ static int edgetpu_kci_send_cmd_return_resp(
 				 msecs_to_jiffies(kci_timeout_ms));
 	if (!ret) {
 		etdev_info(kci->mailbox->etdev,
-			   "KCI timeout code %u seq %u status %u head %u doorbell %u rtail %u rhead %u\n",
+			   "KCI timeout code %u seq %llu status %u head %u doorbell %u rtail %u rhead %u\n",
 			   cmd->code, cmd->seq, resp->status,
 			   EDGETPU_MAILBOX_CMD_QUEUE_READ(kci->mailbox, head),
 			   EDGETPU_MAILBOX_RESP_QUEUE_READ(kci->mailbox, doorbell_status),
