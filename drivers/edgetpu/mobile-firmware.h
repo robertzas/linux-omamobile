@@ -91,4 +91,8 @@ void edgetpu_mobile_firmware_destroy(struct edgetpu_dev *etdev);
  */
 int edgetpu_mobile_firmware_reset_cpu(struct edgetpu_dev *etdev, bool assert_reset);
 
+struct seq_file;
+void edgetpu_mobile_image_config_show(struct edgetpu_dev *etdev,
+				      struct seq_file *s);
+
 #endif /* __MOBILE_FIRMWARE_H__ */
