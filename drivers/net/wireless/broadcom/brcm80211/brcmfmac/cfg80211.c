@@ -1469,36 +1469,7 @@ brcmf_run_escan(struct brcmf_cfg80211_info *cfg, struct brcmf_if *ifp,
 
 	params->version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION_V2);
 
-	if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V3)) {
-		/* The v2 layout; its pad byte is ssid_type, 0 for the default */
-		params->version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION_V3);
-		params->params_v2_le.version =
-			cpu_to_le16(BRCMF_SCAN_PARAMS_VERSION_V3);
-	} else if (brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V4)) {
-		struct brcmf_escan_params_le *params_v4;
-		u8 *v2 = (u8 *)&params->params_v2_le;
-		u16 len = le16_to_cpu(params->params_v2_le.length);
-		u8 *v4;
-
-		params_size += sizeof(__le32);
-		params_v4 = kzalloc(params_size, GFP_KERNEL);
-		if (!params_v4) {
-			err = -ENOMEM;
-			goto exit_params;
-		}
-		params_v4->version = cpu_to_le32(BRCMF_ESCAN_REQ_VERSION_V4);
-		v4 = (u8 *)&params_v4->params_v2_le;
-		memcpy(v4, v2, BRCMF_SCAN_PARAMS_V4_EXT_OFFSET);
-		memcpy(v4 + BRCMF_SCAN_PARAMS_V4_EXT_OFFSET + sizeof(__le32),
-		       v2 + BRCMF_SCAN_PARAMS_V4_EXT_OFFSET,
-		       len - BRCMF_SCAN_PARAMS_V4_EXT_OFFSET);
-		params_v4->params_v2_le.version =
-			cpu_to_le16(BRCMF_SCAN_PARAMS_VERSION_V4);
-		params_v4->params_v2_le.length =
-			cpu_to_le16(len + sizeof(__le32));
-		kfree(params);
-		params = params_v4;
-	} else if (!brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V2)) {
+	if (!brcmf_feat_is_enabled(ifp, BRCMF_FEAT_SCAN_V2)) {
 		struct brcmf_escan_params_le *params_v1;
 
 		params_size -= BRCMF_SCAN_PARAMS_V2_FIXED_SIZE;
@@ -3469,7 +3440,7 @@ static s32 brcmf_inform_single_bss(struct brcmf_cfg80211_info *cfg,
 	struct brcmf_pub *drvr = cfg->pub;
 	struct cfg80211_bss *bss;
 	enum nl80211_band band;
-	struct brcmu_chan ch = {};
+	struct brcmu_chan ch;
 	u16 channel;
 	u32 freq;
 	u16 notify_capability;
@@ -3483,16 +3454,11 @@ static s32 brcmf_inform_single_bss(struct brcmf_cfg80211_info *cfg,
 		return -EINVAL;
 	}
 
-	ch.chspec = le16_to_cpu(bi->chanspec);
-	cfg->d11inf.decchspec(&ch);
-	/* No 6 GHz band is registered (brcmf_construct_chaninfo() skips it) */
-	if (ch.band == BRCMU_CHAN_BAND_6G) {
-		brcmf_dbg(SCAN, "%pM: 6 GHz chanspec 0x%04x, skipped\n",
-			  bi->BSSID, ch.chspec);
-		return 0;
-	}
-	if (!bi->ctl_ch)
+	if (!bi->ctl_ch) {
+		ch.chspec = le16_to_cpu(bi->chanspec);
+		cfg->d11inf.decchspec(&ch);
 		bi->ctl_ch = ch.control_ch_num;
+	}
 	channel = bi->ctl_ch;
 
 	if (channel <= CH_MAX_2G_CHANNEL)
@@ -3502,11 +3468,6 @@ static s32 brcmf_inform_single_bss(struct brcmf_cfg80211_info *cfg,
 
 	freq = ieee80211_channel_to_frequency(channel, band);
 	bss_data.chan = ieee80211_get_channel(wiphy, freq);
-	if (!bss_data.chan) {
-		brcmf_dbg(SCAN, "%pM: channel %d (%u MHz) not in the wiphy, skipped\n",
-			  bi->BSSID, channel, freq);
-		return 0;
-	}
 	bss_data.boottime_ns = ktime_to_ns(ktime_get_boottime());
 
 	notify_capability = le16_to_cpu(bi->capability);
@@ -3555,8 +3516,7 @@ static s32 brcmf_inform_bss(struct brcmf_cfg80211_info *cfg)
 
 	bss_list = (struct brcmf_scan_results *)cfg->escan_info.escan_buf;
 	if (bss_list->count != 0 &&
-	    bss_list->version != BRCMF_BSS_INFO_VERSION &&
-	    bss_list->version != BRCMF_BSS_INFO_VERSION_114) {
+	    bss_list->version != BRCMF_BSS_INFO_VERSION) {
 		bphy_err(drvr, "Version %d != WL_BSS_INFO_VERSION\n",
 			 bss_list->version);
 		return -EOPNOTSUPP;
@@ -7788,7 +7748,7 @@ static int brcmf_setup_wiphy(struct wiphy *wiphy, struct brcmf_if *ifp)
 	struct ieee80211_supported_band *band;
 	u16 max_interfaces = 0;
 	bool gscan;
-	__le32 bandlist[4];	/* count, then up to 2.4, 5 and 6 GHz */
+	__le32 bandlist[3];
 	u32 n_bands;
 	int err, i;
 

@@ -17,9 +17,7 @@ description:
 
 properties:
   compatible:
-    enum:
-      - google,gs201-aoc-mbox
-      - google,zumapro-aoc-mbox
+    const: google,gs201-aoc-mbox
 
   reg:
     maxItems: 1

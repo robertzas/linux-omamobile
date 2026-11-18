@@ -7,7 +7,6 @@
 
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/input/input.h>
-#include <dt-bindings/leds/common.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/usb/pd.h>
 #include "zuma.dtsi"
@@ -65,24 +64,6 @@
 		height-mm = <155>;
 	};
 
-	/*
-	 * WL_REG_ON of the BCM4398 (gph3-4, stock's wl_reg_on). Modelled as
-	 * the root port's supply so the PCI pwrctrl core switches it around
-	 * link training; bcmdhd waits 200 ms after raising it. With pcie_1
-	 * disabled nothing enables it, so the chip stays off.
-	 */
-	wlan_pwr: regulator-wlan {
-		compatible = "regulator-fixed";
-		regulator-name = "wlan-reg-on";
-		regulator-min-microvolt = <3300000>;
-		regulator-max-microvolt = <3300000>;
-		gpio = <&gph3 4 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		startup-delay-us = <200000>;
-		pinctrl-0 = <&wlan_reg_on>;
-		pinctrl-names = "default";
-	};
-
 	chosen {
 		/*
 		 * ABL requires bootargs to exist; it appends its own after these.
@@ -93,11 +74,8 @@
 		 * hang that never panics lasts until someone holds Power and
 		 * Volume Up: panic on soft and hard lockups and on RCU stalls,
 		 * so that panic=10 resets the phone by itself.
-		 * mem_sleep_default=s2idle: the firmware offers PSCI system
-		 * suspend, so "mem" would otherwise mean "deep", which needs a
-		 * PMU sleep sequence the kernel doesn't have yet.
 		 */
-		bootargs = "console=tty0 fbcon=font:TER16x32 reboot=warm panic=10 softlockup_panic=1 nmi_watchdog=panic sysctl.kernel.panic_on_rcu_stall=1 clk_ignore_unused pd_ignore_unused rdinit=/init mem_sleep_default=s2idle";
+		bootargs = "console=tty0 fbcon=font:TER16x32 reboot=warm panic=10 softlockup_panic=1 nmi_watchdog=panic sysctl.kernel.panic_on_rcu_stall=1 clk_ignore_unused pd_ignore_unused rdinit=/init";
 		#address-cells = <2>;
 		#size-cells = <1>;
 		ranges;
@@ -170,31 +148,6 @@
 			reg = <0x0 0xfac00000 (1344 * 2992 * 4)>;
 			no-map;
 		};
-
-		/*
-		 * DECON's scanout buffers, below 4 GiB for DPP0's 32-bit DMA,
-		 * in RAM that stock leaves free.
-		 */
-		display_pool: display-pool {
-			compatible = "shared-dma-pool";
-			reusable;
-			size = <0x04000000>;
-			alignment = <0x0 0x00200000>;
-			alloc-ranges = <0x0 0xc4000000 0x10000000>;
-		};
-
-		/*
-		 * All of the Wi-Fi chip's DMA buffers come from this pool, below
-		 * 4 GiB, as on the Pixel 7 Pro: it keeps driver bugs and stray
-		 * pointers away from the rest of RAM. It does not confine the
-		 * chip's own firmware.
-		 */
-		wifi_dma_pool: wifi-dma-pool {
-			compatible = "restricted-dma-pool";
-			size = <0x1000000>;
-			alignment = <0x0 0x200000>;
-			alloc-ranges = <0x0 0x80000000 0x80000000>;
-		};
 	};
 };
 
@@ -205,9 +158,6 @@
 &acpm_ipc {
 	pmic-1 {
 		compatible = "samsung,s2mpg14-pmic";
-		interrupts = <GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH>;
-		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
-		wakeup-source;
 
 		regulators {
 			touch_avdd: ldo4m {
@@ -222,170 +172,6 @@
 				regulator-max-microvolt = <1800000>;
 			};
 		};
-	};
-
-	/*
-	 * The sub PMIC (S2MPG15), for the GNSS receiver's three rails. On
-	 * stock these are always on, which is why the ranges below are stock's
-	 * and nothing sets a voltage at probe: the GNSS driver will switch
-	 * them. Only these rails are described; every other rail of the chip
-	 * is left as the bootloader set it. No interrupt. Disabled until it
-	 * has been tried on the phone.
-	 */
-	pmic-2 {
-		compatible = "samsung,s2mpg15-pmic";
-		status = "disabled";
-
-		regulators {
-			/* L9S_GNSS_CORE, L10S_GNSS_RF and L11S_GNSS_AUX. */
-			ldo9s: ldo9s {
-				regulator-name = "vdd_gnss_core";
-				regulator-min-microvolt = <725000>;
-				regulator-max-microvolt = <1300000>;
-			};
-
-			ldo10s: ldo10s {
-				regulator-name = "vdd_gnss_rf";
-				regulator-min-microvolt = <1600000>;
-				regulator-max-microvolt = <1950000>;
-			};
-
-			ldo11s: ldo11s {
-				regulator-name = "vdd_gnss_aux";
-				regulator-min-microvolt = <1600000>;
-				regulator-max-microvolt = <1950000>;
-			};
-		};
-	};
-};
-
-/*
- * DECON0 takes the display over from simple-framebuffer and flips DPP0
- * between scanout buffers. It scans out to DSIM0, so gs-decon can switch
- * the link and the panel between 60 and 120 Hz.
- */
-&decon0 {
-	memory-region = <&display_pool>, <&cont_splash_mem>;
-	memory-region-names = "pool", "boot-framebuffer";
-	status = "okay";
-
-	port {
-		decon0_out: endpoint {
-			remote-endpoint = <&dsi0_in>;
-		};
-	};
-};
-
-/* The HK3, running as the bootloader left it: no reset or supply control. */
-&dsi0 {
-	status = "okay";
-
-	panel@0 {
-		compatible = "google,hk3";
-		reg = <0>;
-	};
-
-	port {
-		dsi0_in: endpoint {
-			remote-endpoint = <&decon0_out>;
-		};
-	};
-};
-
-/*
- * Wi-Fi: the BCM4398 on pcie_1, one Gen3 lane as on stock. Its DMA
- * buffers come from wifi_dma_pool.
- */
-&pcie_1 {
-	pinctrl-0 = <&pcie1_clkreq>, <&pcie1_perst>, <&wlan_dev_wake>,
-		    <&wlan_host_wake>;
-	status = "okay";
-
-	pcie@0,0 {
-		compatible = "pciclass,0604";
-		device_type = "pci";
-		reg = <0x0 0x0 0x0 0x0 0x0>;
-		bus-range = <0x01 0xff>;
-		#address-cells = <3>;
-		#size-cells = <2>;
-		ranges;
-		vpcie3v3-supply = <&wlan_pwr>;
-
-		wifi@0,0 {
-			compatible = "pci14e4,4444";
-			reg = <0x10000 0x0 0x0 0x0 0x0>;
-			brcm,board-type = "google,zuma-husky";
-			memory-region = <&wifi_dma_pool>;
-		};
-	};
-};
-
-&pcie_1_phy {
-	status = "okay";
-};
-
-&pinctrl_far_alive {
-	wlan_host_wake: wlan-host-wake-pins {
-		samsung,pins = "gpa5-1";
-		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
-		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
-	};
-
-	gnss_host_req: gnss-host-req-pins {
-		samsung,pins = "gpa5-3";
-		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
-	};
-};
-
-&pinctrl_hsi2 {
-	wlan_reg_on: wlan-reg-on-pins {
-		samsung,pins = "gph3-4";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
-	};
-
-	wlan_dev_wake: wlan-dev-wake-pins {
-		samsung,pins = "gph3-5";
-		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
-	};
-
-	gnss_mcu_resp: gnss-mcu-resp-pins {
-		samsung,pins = "gph3-2";
-		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
-	};
-
-	gnss_nstandby: gnss-nstandby-pins {
-		samsung,pins = "gph3-3";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
-	};
-};
-
-&pinctrl_peric0 {
-	gnss_mcu_req: gnss-mcu-req-pins {
-		samsung,pins = "gpp4-3";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
 	};
 };
 
@@ -442,29 +228,16 @@
 	status = "okay";
 };
 
-&cmu_peric1 {
-	status = "okay";
-};
-
-&sysreg_peric1 {
-	status = "okay";
-};
-
-&usi11 {
-	status = "okay";
-};
-
 /*
  * MAX77759 (charger, Type-C port controller, fuel gauge, PMIC) on USI11 /
  * hsi2c_11. Like the Pixel 7 Pro's, but the interrupt lines are on gpa7 and
- * gpa8. The bus, USI11 and CMU_PERIC1 are enabled here: the USB replug
- * rescue in the husky device package needs the bus (without it the phone
- * leaves the USB bus on an unplug and stays off it after a replug). Binding
- * the PMIC at 0x66 also creates its charger cell, and the charger driver
- * then programs charge limits from the battery node, so max77759_charger,
- * gpio_max77759, nvmem_max77759 and tcpci_maxim have to be kept from loading
- * until each step is tested: the husky device package blocks them
- * (omamobile-max77759.conf, as cheetah's does), so install it with this DTB.
+ * gpa8. The bus and CMU_PERIC1 stay disabled here, and a bring-up overlay
+ * enables them. Binding the PMIC at 0x66 also creates its charger cell,
+ * and the charger driver then programs charge limits from the battery
+ * node, so max77759_charger, gpio_max77759, nvmem_max77759 and tcpci_maxim
+ * have to be kept from loading until each step is tested. The husky device
+ * package does not block them yet (cheetah's omamobile-max77759.conf
+ * does), and has to before an overlay that enables this bus ships.
  *
  * The fuel gauge has no battery model yet: the pack (ATL or COS, stock
  * reads its ID resistor) is not known, and a wrong model would be written
@@ -473,7 +246,6 @@
  */
 &hsi2c_11 {
 	clock-frequency = <400000>;
-	status = "okay";
 
 	usb-typec@25 {
 		compatible = "maxim,max77759-tcpci", "maxim,max33359";
@@ -556,198 +328,5 @@
 		reg = <0x50>;
 		pagesize = <16>;
 		read-only;
-	};
-};
-
-/*
- * Bluetooth, on the APM's USI1 UART (0x155d0000) as in Google's GPL zuma
- * Bluetooth DT: BT_REG_ON gpn8-0, BT_DEV_WAKE gpn9-0, BT_HOST_WAKE gpn6-0,
- * the UART pads gpa3-0 to gpa3-3 in function 2, and gpp24-3 clocking the
- * flip-flop that latches BT_REG_ON (the 9a's BCM4383 has the same).
- *
- * The chip answers as a BCM4398D0, the Bluetooth half of the Wi-Fi combo.
- * hci_bcm has no entry for it; the BCM4389's (30 ms after REG_ON) works.
- * btbcm loads the stock firmware as brcm/BCM.google,zuma-husky.hcd, taken
- * from the owner's own image, never shipped. Without the file the controller
- * stays in its ROM state.
- */
-&sysreg_apm {
-	status = "okay";
-};
-
-&usi_apm1 {
-	status = "okay";
-};
-
-&uart18 {
-	status = "okay";
-	pinctrl-0 = <&uart18_bus>;
-	pinctrl-names = "default";
-
-	bluetooth {
-		compatible = "brcm,bcm4398-bt", "brcm,bcm4389-bt";
-		pinctrl-names = "default";
-		pinctrl-0 = <&bt_power &bt_ble_dbo &bt_host_wake>;
-		max-speed = <3000000>;
-		shutdown-gpios = <&gpn8 0 GPIO_ACTIVE_HIGH>;
-		device-wakeup-gpios = <&gpn9 0 GPIO_ACTIVE_HIGH>;
-		brcm,ble-dbo-gpios = <&gpp24 3 GPIO_ACTIVE_HIGH>;
-		interrupts-extended = <&gpn6 0 IRQ_TYPE_EDGE_RISING>;
-		interrupt-names = "host-wakeup";
-	};
-};
-
-/*
- * Haptics: Cirrus Logic CS40L26A at 0x43 on PERIC1 USI0 (Google's I2C bus 0,
- * 1 MHz in stock, 400 kHz here), INTb on gpa6-3, RESET on gph2-3 (the
- * trigger line gph2-0 is claimed but unused). Boost and actuator values are
- * the stock ones from Google's zuma-shusky-haptics.dtsi, as on the 7 Pro.
- */
-/*
- * The HSI1 pin controller is off in zuma.dtsi (HSI1 is the PCIe block, and
- * reading a pin controller Linux does not own has aborted the SoC on gs101),
- * so this board enables it for the haptics' reset and trigger lines. The
- * interrupt, gpa6-3, is on an alive bank.
- */
-&pinctrl_hsi1 {
-	status = "okay";
-
-	nfc_en: nfc-en-pins {
-		samsung,pins = "gph1-6";
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_NONE>;
-	};
-
-	nfc_pidle: nfc-pidle-pins {
-		samsung,pins = "gph1-3";
-		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_DOWN>;
-	};
-};
-
-&usi0 {
-	status = "okay";
-};
-
-&hsi2c_0 {
-	clock-frequency = <400000>;
-	status = "okay";
-
-	haptics: haptic-driver@43 {
-		compatible = "cirrus,cs40l26a";
-		reg = <0x43>;
-		interrupts-extended = <&gpa6 3 IRQ_TYPE_LEVEL_LOW>;
-		reset-gpios = <&gph2 3 GPIO_ACTIVE_LOW>;
-		pinctrl-0 = <&hapt_amp1_irq &hapt_amp1_rst &hapt_amp_trig>;
-		pinctrl-names = "default";
-		cirrus,boost-peak-microamp = <2500000>;
-		cirrus,boost-ctl-microvolt = <11000000>;
-		cirrus,lra-f0-hz = <145>;
-		cirrus,lra-redc-micro-ohms = <13000000>;
-		cirrus,vpbr-threshold-microvolt = <3008000>;
-	};
-
-	/*
-	 * The ST54L NFC controller at 0x08 on this bus: plain NCI over I2C,
-	 * nxp-nci's transport, as on the 9a and the zumapro-tegu node. Pins
-	 * from the stock DT: interrupt gpa7-6, enable (the chip's RST_N)
-	 * gph1-6, power-idle gph1-3. The pin groups are stock's and set only
-	 * the power-down state (and the power-idle pull-down), no pin
-	 * function. The chip's reference clock is the PMU's NFC pad (stock:
-	 * pmu_clk_pad 0x3e84), clock 0 of the PMU node; without it the 9a's
-	 * ST54L does not ACK its I2C address (on the 8 Pro the chip did answer
-	 * without the pad and only found no tag, in one run). The eSE half of
-	 * the chip (spi_12, reset gph1-5) is not described. Disabled: nothing
-	 * binds to it until a bring-up overlay enables it.
-	 */
-	nfc: nfc@8 {
-		compatible = "st,st54l", "nxp,nxp-nci-i2c";
-		reg = <0x08>;
-		clocks = <&pmu_system_controller 0>;
-		interrupts-extended = <&gpa7 6 IRQ_TYPE_LEVEL_HIGH>;
-		enable-gpios = <&gph1 6 GPIO_ACTIVE_HIGH>;
-		pinctrl-0 = <&nfc_en &nfc_pidle>;
-		pinctrl-names = "default";
-		status = "disabled";
-	};
-};
-
-/*
- * Rear flash LED: TI LM3644 at 0x63 on PERIC0 USI14 (Google's I2C bus 14,
- * 390 kHz in stock, 400 kHz here), HWEN on gpp8-2. Stock drives it from the
- * camera HAL through LWIS. Torch only; the cap is the 7 Pro's bring-up limit
- * (50 mA per LED), not a stock value. CMU_PERIC0 and its sysreg are enabled
- * here, as CMU_PERIC1 is for the haptics: the torch's I2C bus (USI14) sits
- * on them.
- */
-&cmu_peric0 {
-	status = "okay";
-};
-
-&sysreg_peric0 {
-	status = "okay";
-};
-
-&usi14 {
-	status = "okay";
-};
-
-&hsi2c_14 {
-	clock-frequency = <400000>;
-	/* The bus pins and HWEN's mux, as in Google's zuma-husky-camera.dtsi. */
-	pinctrl-0 = <&hsi2c14_bus &flash_en>;
-	pinctrl-names = "default";
-	status = "okay";
-
-	led-controller@63 {
-		compatible = "ti,lm3644";
-		reg = <0x63>;
-		enable-gpios = <&gpp8 2 GPIO_ACTIVE_HIGH>;
-
-		led {
-			function = LED_FUNCTION_TORCH;
-			color = <LED_COLOR_ID_WHITE>;
-			led-sources = <1 2>;
-			led-max-microamp = <50000>;
-		};
-	};
-};
-
-/*
- * The BCM4775x GNSS receiver on HSI0 USI3 (Google's spi_21), as stock's
- * bcm4775@0 and the Pixel 7 Pro's node. The lines are raw levels, because
- * the driver drives nstandby with raw GPIO values (lhd writes 1 to run the
- * chip), so nstandby is not marked active low as stock marks it. The bus
- * and the sub-PMIC are disabled here, and a bring-up overlay enables them
- * together with this node. Stock's spi-max-frequency (26 MHz) and feedback
- * delay (1) are used as they are; its chip-select-mode property is not read
- * by this tree's spi driver.
- */
-&spi21 {
-	gnss@0 {
-		compatible = "brcm,bcm4775-gnss";
-		reg = <0>;
-		spi-max-frequency = <26000000>;
-		spi-cpol;
-		spi-cpha;
-		interrupts-extended = <&gpa5 3 IRQ_TYPE_LEVEL_HIGH>;
-		nstandby-gpios = <&gph3 3 GPIO_ACTIVE_HIGH>;
-		mcu-req-gpios = <&gpp4 3 GPIO_ACTIVE_HIGH>;
-		mcu-resp-gpios = <&gph3 2 GPIO_ACTIVE_HIGH>;
-		host-req-gpios = <&gpa5 3 GPIO_ACTIVE_HIGH>;
-		vddcore-supply = <&ldo9s>;
-		vddrf-supply = <&ldo10s>;
-		vddaux-supply = <&ldo11s>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&gnss_nstandby &gnss_mcu_resp &gnss_mcu_req
-			     &gnss_host_req>;
-		status = "disabled";
-
-		/* Stock's value; whether 26 MHz needs it is not known. */
-		controller-data {
-			samsung,spi-feedback-delay = <1>;
-		};
 	};
 };

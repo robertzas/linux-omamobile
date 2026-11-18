@@ -25,15 +25,7 @@
 #define CLK_DOUT_PERIC1_NOC		20
 #define CLK_DOUT_PERIC1_IP		21
 
-/* CMU_TOP: the PERIC0 NoC and peripheral clock paths. */
-#define CLK_MOUT_PERIC0_NOC		22
-#define CLK_MOUT_PERIC0_IP		23
-#define CLK_GOUT_PERIC0_NOC		24
-#define CLK_GOUT_PERIC0_IP		25
-#define CLK_DOUT_PERIC0_NOC		26
-#define CLK_DOUT_PERIC0_IP		27
-
-/* CMU_HSI0: USI2, the touchscreen's SPI, and USI3, the GNSS receiver's SPI. */
+/* CMU_HSI0: USI2, the touchscreen's SPI. */
 #define CLK_GOUT_HSI0_ALT		1
 #define CLK_MOUT_HSI0_NOC_USER		2
 #define CLK_MOUT_HSI0_ALT_USER		3
@@ -44,11 +36,6 @@
 #define CLK_DOUT_HSI0_USI2		8
 #define CLK_GOUT_HSI0_USI2_IP		9
 #define CLK_GOUT_HSI0_USI2_PCLK		10
-#define CLK_MOUT_HSI0_USI3		11
-#define CLK_GOUT_HSI0_USI3_SOURCE	12
-#define CLK_DOUT_HSI0_USI3		13
-#define CLK_GOUT_HSI0_USI3_IP		14
-#define CLK_GOUT_HSI0_USI3_PCLK		15
 
 /*
  * CMU_PERIC1: USI11, the I2C bus of the battery, charger and USB-C chips, and
@@ -67,13 +54,8 @@
 #define CLK_GOUT_PERIC1_USI9_IPCLK	11
 #define CLK_GOUT_PERIC1_USI9_PCLK	12
 #define CLK_GOUT_PERIC1_USI9_RSTNSYNC	13
-#define CLK_MOUT_PERIC1_USI0_USER	14
-#define CLK_DOUT_PERIC1_USI0		15
-#define CLK_GOUT_PERIC1_USI0_IPCLK	16
-#define CLK_GOUT_PERIC1_USI0_PCLK	17
-#define CLK_GOUT_PERIC1_USI0_RSTNSYNC	18
 
-/* CMU_APM: the APM mailbox, its SRAM, the always-on GPIO banks, the USI1 UART and the SYSREG. */
+/* CMU_APM: the APM mailbox, its SRAM and the always-on GPIO banks. */
 #define CLK_APM_PLL_ALV_DIV2		1
 #define CLK_APM_PLL_ALV_DIV4		2
 #define CLK_APM_PLL_ALV_DIV8		3
@@ -88,20 +70,5 @@
 #define CLK_GOUT_APM_GPIO_ALIVE		12
 #define CLK_GOUT_APM_GPIO_FAR_ALIVE	13
 #define CLK_GOUT_APM_GPIO_CUSTOM_ALIVE	14
-#define CLK_DOUT_APM_USI1_UART		15
-#define CLK_GOUT_APM_USI1_UART_IPCLK	16
-#define CLK_GOUT_APM_USI1_UART_PCLK	17
-#define CLK_GOUT_APM_USI1_UART_RSTNSYNC	18
-#define CLK_GOUT_APM_SYSREG		19
-
-/* CMU_PERIC0: USI14, the I2C bus of the rear flash LED. */
-#define CLK_MOUT_PERIC0_NOC_USER	1
-#define CLK_GOUT_GPIO_PERIC0		2
-#define CLK_GOUT_PERIC0_SYSREG		3
-#define CLK_MOUT_PERIC0_USI14_USER	4
-#define CLK_DOUT_PERIC0_USI14		5
-#define CLK_GOUT_PERIC0_USI14_IPCLK	6
-#define CLK_GOUT_PERIC0_USI14_PCLK	7
-#define CLK_GOUT_PERIC0_USI14_RSTNSYNC	8
 
 #endif /* _DT_BINDINGS_CLOCK_GOOGLE_ZUMA_H */

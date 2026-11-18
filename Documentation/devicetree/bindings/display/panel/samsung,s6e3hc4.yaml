@@ -20,9 +20,7 @@ allOf:
 
 properties:
   compatible:
-    enum:
-      - samsung,s6e3hc3
-      - samsung,s6e3hc4
+    const: samsung,s6e3hc4
 
   reg:
     maxItems: 1
@@ -41,15 +39,7 @@ properties:
 required:
   - compatible
   - reg
-
-if:
-  properties:
-    compatible:
-      contains:
-        const: samsung,s6e3hc4
-then:
-  required:
-    - reset-gpios
+  - reset-gpios
 
 unevaluatedProperties: false
 

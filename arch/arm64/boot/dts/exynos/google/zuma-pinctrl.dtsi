@@ -138,17 +138,6 @@
 			     <GIC_SPI 59 IRQ_TYPE_LEVEL_HIGH>;
 	};
 
-	/*
-	 * The APM USI1 UART (Bluetooth): gpa3-0..3 in function 2, as Google's
-	 * uart18_bus.
-	 */
-	uart18_bus: uart18-bus-pins {
-		samsung,pins = "gpa3-0", "gpa3-1", "gpa3-2", "gpa3-3";
-		samsung,pin-function = <GS101_PIN_FUNC_2>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
 	key_power: key-power-pins {
 		samsung,pins = "gpa4-0";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
@@ -189,14 +178,6 @@
 		samsung,pins = "gpa8-3";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
 		samsung,pin-pud = <GS101_PIN_PULL_UP>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
-	/* Haptics INTb: gpa6-3 (XEINT_11), as stock. */
-	hapt_amp1_irq: hapt-amp1-irq-pins {
-		samsung,pins = "gpa6-3";
-		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
 	};
 };
@@ -292,48 +273,11 @@
 		interrupts = <GIC_SPI 9 IRQ_TYPE_LEVEL_HIGH>;
 	};
 
-	/*
-	 * Bluetooth: BT_REG_ON gpn8-0 and BT_DEV_WAKE gpn9-0, from Google's
-	 * zuma-board-bluetooth.dtsi.
-	 */
-	bt_power: bt-power-pins {
-		samsung,pins = "gpn8-0", "gpn9-0";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
-	/* BT_HOST_WAKE: gpn6-0 as an interrupt, pulled down (function F in stock). */
-	bt_host_wake: bt-host-wake-pins {
-		samsung,pins = "gpn6-0";
-		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
-		samsung,pin-pud = <GS101_PIN_PULL_DOWN>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
 	ts_irq: ts-irq-pins {
 		samsung,pins = "gpn0-0";
 		samsung,pin-function = <GS101_PIN_FUNC_EINT>;
 		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-};
-
-&pinctrl_far_alive {
-	gpa5: gpa5-gpio-bank {
-		gpio-controller;
-		#gpio-cells = <2>;
-		interrupt-controller;
-		#interrupt-cells = <2>;
-		interrupt-parent = <&gic>;
-		interrupts = <GIC_SPI 60 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 61 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 62 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 63 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 64 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 65 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 66 IRQ_TYPE_LEVEL_HIGH>,
-			     <GIC_SPI 67 IRQ_TYPE_LEVEL_HIGH>;
 	};
 };
 
@@ -463,65 +407,9 @@
 		interrupt-controller;
 		#interrupt-cells = <2>;
 	};
-
-	/* USI14, the rear flash LED's bus: gpp16-0/1 in function 2, as stock. */
-	hsi2c14_bus: hsi2c14-bus-pins {
-		samsung,pins = "gpp16-0", "gpp16-1";
-		samsung,pin-function = <GS101_PIN_FUNC_2>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
-	/* The LM3644's HWEN (flashlight enable), gpp8-2; the LED driver takes it as a GPIO. */
-	flash_en: flash-en-pins {
-		samsung,pins = "gpp8-2";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-};
-
-&pinctrl_hsi1 {
-	gph0: gph0-gpio-bank {
-		gpio-controller;
-		#gpio-cells = <2>;
-	};
-
-	gph1: gph1-gpio-bank {
-		gpio-controller;
-		#gpio-cells = <2>;
-	};
-
-	gph2: gph2-gpio-bank {
-		gpio-controller;
-		#gpio-cells = <2>;
-	};
-
-	/* Haptics (CS40L26A): RESET gph2-3, TRIG gph2-0, from Google's zuma-shusky-haptics.dtsi. */
-	hapt_amp1_rst: hapt-amp1-rst-pins {
-		samsung,pins = "gph2-3";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
-	hapt_amp_trig: hapt-amp-trig-pins {
-		samsung,pins = "gph2-0";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
 };
 
 &pinctrl_peric1 {
-	/* USI0, the haptics driver's bus: gpp19-0/1 in function 3, as stock. */
-	hsi2c0_bus: hsi2c0-bus-pins {
-		samsung,pins = "gpp19-0", "gpp19-1";
-		samsung,pin-function = <GS101_PIN_FUNC_3>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
 	gpp19: gpp19-gpio-bank {
 		gpio-controller;
 		#gpio-cells = <2>;
@@ -571,17 +459,6 @@
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
 	};
 
-	/*
-	 * BT_BLE_DBO_LE: the clock of the flip-flop that latches BT_REG_ON
-	 * (Google's bt_ble_dbo_le, an input at reset).
-	 */
-	bt_ble_dbo: bt-ble-dbo-pins {
-		samsung,pins = "gpp24-3";
-		samsung,pin-function = <GS101_PIN_FUNC_INPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-
 	/* USI9, the battery pack EEPROM's bus: gpp19-4/5, no pull as in stock. */
 	hsi2c9_bus: hsi2c9-bus-pins {
 		samsung,pins = "gpp19-4", "gpp19-5";
@@ -600,39 +477,6 @@
 		samsung,pin-function = <GS101_PIN_FUNC_2>;
 		samsung,pin-pud = <GS101_PIN_PULL_UP>;
 		samsung,pin-drv = <GS101_PIN_DRV_2_5_MA>;
-	};
-};
-
-&pinctrl_hsi2 {
-	gph3: gph3-gpio-bank {
-		gpio-controller;
-		#gpio-cells = <2>;
-		interrupt-controller;
-		#interrupt-cells = <2>;
-	};
-
-	gph4: gph4-gpio-bank {
-		gpio-controller;
-		#gpio-cells = <2>;
-		interrupt-controller;
-		#interrupt-cells = <2>;
-	};
-
-	pcie1_clkreq: pcie1-clkreq-pins {
-		samsung,pins = "gph3-1";
-		samsung,pin-function = <GS101_PIN_FUNC_2>;
-		samsung,pin-pud = <GS101_PIN_PULL_UP>;
-		samsung,pin-drv = <GS101_PIN_DRV_10_MA>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
-		samsung,pin-pud-pdn = <GS101_PIN_PULL_UP>;
-	};
-
-	pcie1_perst: pcie1-perst-pins {
-		samsung,pins = "gph3-0";
-		samsung,pin-function = <GS101_PIN_FUNC_OUTPUT>;
-		samsung,pin-pud = <GS101_PIN_PULL_NONE>;
-		samsung,pin-drv = <GS101_PIN_DRV_10_MA>;
-		samsung,pin-con-pdn = <GS101_PIN_PDN_PREV>;
 	};
 };
 

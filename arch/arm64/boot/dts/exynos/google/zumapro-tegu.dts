@@ -53,17 +53,6 @@
 		};
 	};
 
-	/*
-	 * The handshake lines of the Kepler GNSS core in the S5300 modem
-	 * (its SPI device is on spi21): the core's request to the host,
-	 * which is also the host's interrupt, and the host's request to it.
-	 */
-	gnss {
-		compatible = "samsung,exynos-gnss";
-		gnss2ap-spi-gpios = <&gpa5 4 GPIO_ACTIVE_HIGH>;
-		ap2gnss-spi-gpios = <&gpp2 3 GPIO_ACTIVE_HIGH>;
-	};
-
 	gpio-keys {
 		compatible = "gpio-keys";
 
@@ -158,19 +147,6 @@
 		regulator-boot-on;
 		regulator-always-on;
 	};
-
-	/*
-	 * WL_REG_ON (gph3-4), the Wi-Fi chip's power enable (stock's
-	 * pcie,wlan-gpio), raised 150 ms before the PCIe PHY is configured.
-	 * It is the root port's supply, so the PCI pwrctrl core switches it.
-	 */
-	wlan_reg_on: regulator-wlan-reg-on {
-		compatible = "regulator-fixed";
-		regulator-name = "wlan-reg-on";
-		gpio = <&gph3 4 GPIO_ACTIVE_HIGH>;
-		enable-active-high;
-		startup-delay-us = <150000>;
-	};
 };
 
 &{/reserved-memory} {
@@ -193,19 +169,6 @@
 		alignment = <0x0 0x00200000>;
 		alloc-ranges = <0x0 0x98000000 0x06000000>;
 	};
-
-	/*
-	 * All of the Wi-Fi chip's DMA buffers come from this pool. It keeps
-	 * driver bugs away from the rest of RAM; it does not confine the
-	 * chip's own firmware, as the HSI2 System MMU and S2MPU see PCIe and
-	 * UFS on the same VID and cannot enforce on it.
-	 */
-	wifi_dma_pool: wifi-dma-pool {
-		compatible = "restricted-dma-pool";
-		size = <0x01000000>;
-		alignment = <0x0 0x00200000>;
-		alloc-ranges = <0x0 0x80000000 0x80000000>;
-	};
 };
 
 &acpm_ipc {
@@ -213,9 +176,6 @@
 
 	pmic-1 {
 		compatible = "samsung,s2mpg14-pmic";
-		interrupts = <GIC_SPI 74 IRQ_TYPE_LEVEL_HIGH>;
-		google,vgpio2ap-sysreg = <&sysreg_vgpio2ap>;
-		wakeup-source;
 
 		regulators {
 			touch_avdd: ldo4m {
@@ -235,48 +195,6 @@
 			};
 		};
 	};
-
-	pmic-2 {
-		compatible = "samsung,s2mpg15-pmic";
-
-		regulators {
-			sensor_3v3: ldo5s {
-				regulator-name = "sensor-3v3";
-			};
-
-			sensor_1v8: ldo7s {
-				regulator-name = "sensor-1v8";
-			};
-		};
-	};
-};
-
-/*
- * The AoC's firmware is the board's own signed image; the board id and
- * revision are stock's for this board, and GNSS type 2 is the modem's
- * integrated receiver.
- */
-&aoc {
-	memory-region = <&aoc_reserved>;
-	firmware-name = "aoc-tegu.bin";
-	google,board-id = <0x60b02>;
-	google,board-rev = <0x10000>;
-	google,gnss-type = <2>;
-	sensor-1v8-supply = <&sensor_1v8>;
-	sensor-3v3-supply = <&sensor_3v3>;
-	status = "okay";
-};
-
-&aoc_mbox_a32 {
-	status = "okay";
-};
-
-&aoc_mbox_f1 {
-	status = "okay";
-};
-
-&aoc_mbox_p6 {
-	status = "okay";
 };
 
 &ap2apm_mailbox {
@@ -445,34 +363,6 @@
 	status = "okay";
 };
 
-&gsa {
-	status = "okay";
-};
-
-/*
- * The speaker amplifiers, two TAS2572s: top at 0x48 (reset gpp6-3) and
- * bottom at 0x49 (reset gph2-1). One node each, since the tas2781 driver
- * takes one register profile per node and TI's TAS2572 profiles cover one
- * device. The AoC sound card names them Top and Bottom.
- */
-&hsi2c19 {
-	status = "okay";
-
-	tas2572_top: amplifier@48 {
-		compatible = "ti,tas2572", "ti,tas2781";
-		reg = <0x48>;
-		reset-gpios = <&gpp6 3 GPIO_ACTIVE_HIGH>;
-		#sound-dai-cells = <0>;
-	};
-
-	tas2572_bottom: amplifier@49 {
-		compatible = "ti,tas2572", "ti,tas2781";
-		reg = <0x49>;
-		reset-gpios = <&gph2 1 GPIO_ACTIVE_HIGH>;
-		#sound-dai-cells = <0>;
-	};
-};
-
 /* The torch: a TI LM3644 flash driver, both LED outputs on one white LED. */
 &hsi2c4 {
 	clock-frequency = <100000>;
@@ -576,78 +466,6 @@
 	};
 };
 
-/*
- * The Samsung S5300 modem on pcie_0, with its control lines from stock's
- * cpif node (Google's GPL zumapro-board-cp-s5300-sit.dtsi and the 9a's
- * board overlay) and the memory it shares with the host from stock's
- * cp_shmem node. Raw levels, as Google's CPIF drives them. The link
- * driver (pcie-gs201-cp) drives the lines while the modem node is
- * enabled; the modem driver (CPIF) takes them, and the memory, when an
- * overlay disables it. Nothing reaches the controller, the PHY or the
- * lines until the link driver is loaded with allow_hw=1.
- */
-&pcie_0 {
-	memory-region = <&cp_msi_rmem>;
-	status = "okay";
-
-	modem {
-		compatible = "samsung,s5300-modem";
-		memory-region = <&cp_rmem>, <&cp_msi_rmem>, <&cp_rmem_1>;
-		ap2cp-pda-active-gpios = <&gpp16 2 GPIO_ACTIVE_HIGH>;
-		ap2cp-cp-pwr-on-gpios = <&gpp12 2 GPIO_ACTIVE_HIGH>;
-		ap2cp-nreset-gpios = <&gpp12 3 GPIO_ACTIVE_HIGH>;
-		ap2cp-cp-wrst-gpios = <&gpp16 3 GPIO_ACTIVE_HIGH>;
-		ap2cp-pm-wrst-gpios = <&gpp8 3 GPIO_ACTIVE_HIGH>;
-		ap2cp-wakeup-gpios = <&gpp16 0 GPIO_ACTIVE_HIGH>;
-		ap2cp-dump-noti-gpios = <&gpp16 1 GPIO_ACTIVE_HIGH>;
-		cp2ap-cp-wrst-gpios = <&gpa7 3 GPIO_ACTIVE_HIGH>;
-		cp2ap-ps-hold-gpios = <&gpa5 0 GPIO_ACTIVE_HIGH>;
-		cp2ap-wakeup-gpios = <&gpa5 1 GPIO_ACTIVE_HIGH>;
-		cp2ap-phone-active-gpios = <&gpa5 2 GPIO_ACTIVE_HIGH>;
-	};
-};
-
-&pcie_0_phy {
-	status = "okay";
-};
-
-/*
- * Wi-Fi: the BCM4383 on pcie_1, one lane at Gen2, the chip's own limit
- * (its LnkCap reads 5 GT/s). Its DMA buffers come from wifi_dma_pool.
- */
-&pcie_1 {
-	max-link-speed = <2>;
-	status = "okay";
-
-	pcie@0,0 {
-		compatible = "pciclass,0604";
-		device_type = "pci";
-		reg = <0x0 0x0 0x0 0x0 0x0>;
-		bus-range = <0x01 0xff>;
-		#address-cells = <3>;
-		#size-cells = <2>;
-		ranges;
-		vpcie3v3-supply = <&wlan_reg_on>;
-		/*
-		 * No I/A sequencer re-locks the PHY after L1: with ASPM on, the
-		 * link entered L1 and config reads of the chip returned all ones.
-		 */
-		aspm-no-l0s;
-		aspm-no-l1;
-
-		wifi@0,0 {
-			compatible = "pci14e4,4449";
-			reg = <0x10000 0x0 0x0 0x0 0x0>;
-			brcm,board-type = "google,zumapro-tegu";
-			memory-region = <&wifi_dma_pool>;
-		};
-	};
-};
-
-&pcie_1_phy {
-	status = "okay";
-};
-
 &pinctrl_alive {
 	status = "okay";
 
@@ -671,30 +489,12 @@
 };
 
 &pinctrl_far_alive {
-	pinctrl-0 = <&cp2ap_float>, <&cp2ap_wakeup_up>;
-	pinctrl-names = "default";
 	status = "okay";
 
 	bt_host_wake: bt-host-wake-pins {
 		samsung,pins = "gpa5-6";
 		samsung,pin-function = <EXYNOS_PIN_FUNC_EINT>;
 		samsung,pin-pud = <EXYNOS_PIN_PULL_DOWN>;
-	};
-
-	/*
-	 * The modem's PS_HOLD and PHONE_ACTIVE float, as stock leaves them.
-	 * The bootloader leaves the bank pulled down, which hid both lines
-	 * from the host until the modem drove them high.
-	 */
-	cp2ap_float: cp2ap-float-pins {
-		samsung,pins = "gpa5-0", "gpa5-2";
-		samsung,pin-pud = <EXYNOS_PIN_PULL_NONE>;
-	};
-
-	/* The modem's wake line, pulled up as the Pixel 7's bootloader leaves it */
-	cp2ap_wakeup_up: cp2ap-wakeup-up-pins {
-		samsung,pins = "gpa5-1";
-		samsung,pin-pud = <EXYNOS_PIN_PULL_UP>;
 	};
 };
 
@@ -790,27 +590,6 @@
 	};
 };
 
-/*
- * The Kepler GNSS core's data link, 64-byte blocks on USI3 of HSI0. The bus
- * keeps zumapro's port configuration: a 64-byte block then moves in one
- * piece (with gs101's, the controller driver cuts it into 60 and 4 bytes,
- * and the second piece sometimes times out). Feedback delay 0 is stock's.
- * The bus has no pin group and runs on the bootloader's pin state.
- */
-&spi21 {
-	status = "okay";
-
-	gnss@0 {
-		compatible = "samsung,gnss-spi";
-		reg = <0>;
-		spi-max-frequency = <3125000>;
-
-		controller-data {
-			samsung,spi-feedback-delay = <0>;
-		};
-	};
-};
-
 &sysreg_apm {
 	status = "okay";
 };
@@ -828,10 +607,6 @@
 };
 
 &sysreg_ufs {
-	status = "okay";
-};
-
-&trusty {
 	status = "okay";
 };
 
@@ -908,15 +683,7 @@
 	status = "okay";
 };
 
-&usi3_hsi0 {
-	status = "okay";
-};
-
 &usi4 {
-	status = "okay";
-};
-
-&usi4_hsi0 {
 	status = "okay";
 };
 

@@ -8148,12 +8148,6 @@ T:	git https://gitlab.freedesktop.org/drm/misc/kernel.git
 F:	drivers/gpu/drm/gud/
 F:	include/drm/gud.h
 
-DRM DRIVER FOR GOOGLE HK3 PANELS
-M:	Brett-Michael Green <brett@bmgvisualtech.com>
-S:	Maintained
-F:	Documentation/devicetree/bindings/display/panel/google,hk3.yaml
-F:	drivers/gpu/drm/panel/panel-google-hk3.c
-
 DRM DRIVER FOR GOOGLE TG4C PANELS
 M:	W4HO <87742609+W4HO-ham@users.noreply.github.com>
 S:	Maintained
@@ -8497,11 +8491,6 @@ M:	Dzmitry Sankouski <dsankouski@gmail.com>
 S:	Maintained
 F:	Documentation/devicetree/bindings/display/panel/samsung,s6e3ha8.yaml
 F:	drivers/gpu/drm/panel/panel-samsung-s6e3ha8.c
-
-DRM DRIVER FOR SAMSUNG S6E3HC3 PANELS
-M:	saiththerobo <the.tom.sharp@gmail.com>
-S:	Maintained
-F:	drivers/gpu/drm/panel/panel-samsung-s6e3hc3.c
 
 DRM DRIVER FOR SAMSUNG S6E8FC0 PANELS
 M:	Yedaya Katsman <yedaya.ka@gmail.com>
@@ -11180,7 +11169,6 @@ F:	Documentation/devicetree/bindings/clock/google,gs201-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,zuma-clock.yaml
 F:	Documentation/devicetree/bindings/clock/google,zumapro*
 F:	Documentation/devicetree/bindings/phy/google,lga-usb-phy.yaml
-F:	Documentation/devicetree/bindings/phy/google,zuma-pcie-phy.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-dtzpc.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu.yaml
 F:	Documentation/devicetree/bindings/soc/google/google,gs101-pmu-intr-gen.yaml
@@ -11193,7 +11181,6 @@ F:	drivers/clk/samsung/clk-zumapro.c
 F:	drivers/phy/phy-google-usb.c
 F:	drivers/soc/samsung/gs101-pmu.c
 F:	drivers/phy/samsung/phy-gs101-ufs.c
-F:	drivers/phy/samsung/phy-zuma-pcie.c
 F:	drivers/phy/samsung/phy-zumapro-ufs.c
 F:	drivers/thermal/samsung/gs101_acpm_tmu.c
 F:	drivers/usb/dwc3/dwc3-google.c

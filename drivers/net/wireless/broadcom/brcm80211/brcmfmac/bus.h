@@ -133,7 +133,6 @@ struct brcmf_bus_msgbuf {
 	u16 max_flowrings;
 	u16 max_submissionrings;
 	u16 max_completionrings;
-	u32 d2h_sync;
 };
 
 

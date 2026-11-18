@@ -40,7 +40,6 @@
 #include <linux/module.h>
 #include <linux/mutex.h>
 #include <linux/of.h>
-#include <linux/pm_wakeup.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/spi/spi.h>
@@ -61,9 +60,6 @@
 #define TCM_READ_RETRIES		10
 
 /* Commands */
-#define TCM_CMD_IDENTIFY		0x02
-#define TCM_CMD_RESET			0x04
-#define TCM_CMD_DISABLE_REPORT		0x06
 #define TCM_CMD_RUN_APP_FW		0x14
 #define TCM_CMD_GET_APP_INFO		0x20
 #define TCM_CMD_GET_TOUCH_REPORT_CONFIG	0x25
@@ -76,7 +72,6 @@
 /* Report codes */
 #define TCM_REPORT_IDENTIFY		0x10
 #define TCM_REPORT_TOUCH		0x11
-#define TCM_REPORT_HEAT_MAP		0xc3
 
 /* Firmware modes in the identify report */
 #define TCM_MODE_APP_FW			0x01
@@ -172,23 +167,9 @@ struct tcm_ts {
 	struct tcm_object objs[TCM_MAX_OBJECTS];
 	bool input_ready;
 
-	/* The message read before the current one, for desync reports */
-	u8 last_code;
-	unsigned int last_len;
-	unsigned int desyncs;
-
 	/* Message being read; DMA safe. */
 	u8 *rx;
 	u8 *tx;
-
-	/*
-	 * Waking the system on a touch (power/wakeup enabled): from
-	 * tcm_suspend() to tcm_resume() the IRQ thread reads nothing, since
-	 * the SPI controller may already be suspended. An attention that
-	 * arrives then is left for tcm_resume() with the line disabled.
-	 */
-	bool suspended;
-	bool irq_deferred;
 };
 
 static int tcm_spi_read(struct tcm_ts *ts, u8 *buf, unsigned int len)
@@ -290,16 +271,8 @@ static int tcm_read_payload(struct tcm_ts *ts, unsigned int len)
 	 * once, on the first message with a payload (the identify report).
 	 */
 	if (!ts->crc_known) {
-		u8 a = ts->rx[xfer_len - 2];
-		u8 b = ts->rx[xfer_len - 1];
-
-		/*
-		 * Without CRCs the device sends padding after the message, or
-		 * starts the next chunk (0xa5 0x03). A CRC that happens to be
-		 * 0xa5 0x03 (1 in 65,536, once per probe) is read as no CRC.
-		 */
-		ts->has_crc = !((a == TCM_PADDING && b == TCM_PADDING) ||
-				(a == TCM_MARKER && b == TCM_STATUS_CONTINUED_READ));
+		ts->has_crc = !(ts->rx[xfer_len - 2] == TCM_PADDING &&
+				ts->rx[xfer_len - 1] == TCM_PADDING);
 		ts->crc_known = true;
 	}
 
@@ -516,26 +489,6 @@ static int tcm_read_message(struct tcm_ts *ts)
 
 	code = hdr[1];
 	len = get_unaligned_le16(&hdr[2]);
-	/*
-	 * A "continued read" header here means this read landed in the middle
-	 * of a message whose payload was not taken (the stream of 0xc3 frames
-	 * does this now and then). Its length field is payload data, so
-	 * reading that many bytes would stall everything: drop it and resync.
-	 */
-	if (code == TCM_STATUS_CONTINUED_READ) {
-		/* A touched screen does this a few times a second */
-		if (!ts->desyncs++)
-			dev_warn(&ts->spi->dev,
-				 "Out-of-sync continued read after message %#04x of %u bytes (more are only counted)\n",
-				 ts->last_code, ts->last_len);
-		else
-			dev_dbg(&ts->spi->dev,
-				"Out-of-sync continued read #%u after message %#04x of %u bytes\n",
-				ts->desyncs, ts->last_code, ts->last_len);
-		goto out_unlock;
-	}
-	ts->last_code = code;
-	ts->last_len = len;
 	if (code == TCM_STATUS_IDLE)
 		goto out_unlock;
 
@@ -554,12 +507,6 @@ static int tcm_read_message(struct tcm_ts *ts)
 		} else if (code == TCM_REPORT_IDENTIFY) {
 			dev_dbg(&ts->spi->dev, "identify report\n");
 			tcm_handle_identify(ts, ts->rx + 2, len);
-			/* It is the answer to a RESET command */
-			if (ts->cmd == TCM_CMD_RESET) {
-				ts->resp_code = TCM_STATUS_OK;
-				ts->resp_len = 0;
-				complete(&ts->cmd_done);
-			}
 		}
 		return 0;
 	}
@@ -585,21 +532,6 @@ out_unlock:
 static irqreturn_t tcm_irq(int irq, void *data)
 {
 	struct tcm_ts *ts = data;
-
-	if (READ_ONCE(ts->suspended)) {
-		/*
-		 * The attention line is level-triggered and stays asserted
-		 * until the message is read, which can't happen before
-		 * resume. Disable it (without waiting for this thread) so it
-		 * doesn't fire again, and report the wakeup: a suspend still
-		 * in progress is aborted, and in suspend-to-idle the wake has
-		 * already been counted by the IRQ core.
-		 */
-		disable_irq_nosync(irq);
-		WRITE_ONCE(ts->irq_deferred, true);
-		pm_wakeup_dev_event(&ts->spi->dev, 0, true);
-		return IRQ_HANDLED;
-	}
 
 	tcm_read_message(ts);
 
@@ -677,8 +609,6 @@ static int tcm_wait_identify(struct tcm_ts *ts)
 static int tcm_reset_and_identify(struct tcm_ts *ts)
 {
 	struct device *dev = &ts->spi->dev;
-	u8 report = TCM_REPORT_HEAT_MAP;
-	u8 id[sizeof(ts->id)];
 	int error;
 
 	reinit_completion(&ts->identify_done);
@@ -693,62 +623,11 @@ static int tcm_reset_and_identify(struct tcm_ts *ts)
 		disable_irq(ts->spi->irq);
 		tcm_read_message(ts);
 		enable_irq(ts->spi->irq);
-		if (try_wait_for_completion(&ts->identify_done)) {
+		if (try_wait_for_completion(&ts->identify_done))
 			dev_err(dev, "identify report read, but ATTN interrupt never fired\n");
-			return error;
-		}
-
-		/*
-		 * On some units the reset line does not restart the controller:
-		 * it keeps running its application firmware and streaming
-		 * reports, so no identify report follows. Ask for it, as
-		 * Google's driver does (syna_tcm_v1_detect()).
-		 */
-		dev_warn(dev, "no identify report after reset, sending IDENTIFY\n");
-		reinit_completion(&ts->identify_done);
-		error = tcm_command(ts, TCM_CMD_IDENTIFY, NULL, 0,
-				    id, sizeof(id));
-		if (error > 0) {
-			/* The response carries the identify record */
-			tcm_handle_identify(ts, id, min_t(int, error, sizeof(id)));
-		} else if (error < 0) {
-			dev_warn(dev, "IDENTIFY failed: %d, sending RESET\n", error);
-			reinit_completion(&ts->identify_done);
-			error = tcm_command(ts, TCM_CMD_RESET, NULL, 0, NULL, 0);
-			if (error < 0) {
-				dev_err(dev, "RESET failed: %d\n", error);
-				return error;
-			}
-			error = tcm_wait_identify(ts);
-			if (error) {
-				dev_err(dev, "no identify report after RESET\n");
-				return error;
-			}
-		} else {
-			/*
-			 * The Pixel 7 Pro unit this was found on acknowledges
-			 * both IDENTIFY and RESET without a payload, sends no
-			 * identify report for either, and RESET does not
-			 * restart it. It is alive and in application mode, so
-			 * carry on without the identify record (the part
-			 * number and build id stay unknown).
-			 */
-			dev_warn(dev, "IDENTIFY answered without an identify record, assuming application firmware\n");
-			memset(&ts->id, 0, sizeof(ts->id));
-			ts->id.mode = TCM_MODE_APP_FW;
-		}
-
-		/*
-		 * A controller left running streams heat map frames (report
-		 * 0xc3) at the display rate; this driver does not use them.
-		 * Ask it to stop, as Google's driver does at suspend. Touch
-		 * reports stay on.
-		 */
-		error = tcm_command(ts, TCM_CMD_DISABLE_REPORT, &report, 1,
-				    NULL, 0);
-		if (error < 0)
-			dev_warn(dev, "could not disable report %#04x: %d\n",
-				 report, error);
+		else
+			dev_err(dev, "no identify report after reset\n");
+		return error;
 	}
 
 	if (ts->id.mode != TCM_MODE_APP_FW) {
@@ -927,9 +806,6 @@ static int tcm_probe(struct spi_device *spi)
 	if (error)
 		return dev_err_probe(dev, error, "device did not identify\n");
 
-	/* Able to wake the system on a touch; off until user space asks. */
-	device_set_wakeup_capable(dev, true);
-
 	dev_info(dev, "%.16s, TouchComm v%u, build %u, message CRC %s\n",
 		 ts->id.part_number, ts->id.version,
 		 le32_to_cpu(ts->id.build_id),
@@ -956,52 +832,23 @@ static int tcm_probe(struct spi_device *spi)
 }
 
 /*
- * Keep the attention interrupt from reading anything across system sleep:
- * it can fire after the SPI controller has suspended, and a read then
- * fails part way and leaves the message stream out of step.
- *
- * By default the interrupt is simply off. When user space has enabled the
- * device as a wakeup source (power/wakeup), it stays on and armed for
- * wakeup instead, so a touch wakes the system (double tap to wake from
- * suspend-to-idle); the IRQ thread then defers the read to tcm_resume().
+ * Keep the attention interrupt off across system sleep: it can fire after
+ * the SPI controller has suspended, and a read then fails part way and
+ * leaves the message stream out of step.
  */
 static int tcm_suspend(struct device *dev)
 {
 	struct tcm_ts *ts = dev_get_drvdata(dev);
-	int irq = ts->spi->irq;
 
-	if (!device_may_wakeup(dev)) {
-		disable_irq(irq);
-		return 0;
-	}
-
-	WRITE_ONCE(ts->suspended, true);
-	/* A thread already reading finishes before the bus can suspend. */
-	synchronize_irq(irq);
-	if (enable_irq_wake(irq))
-		dev_warn(dev, "could not arm the touch interrupt for wakeup\n");
+	disable_irq(ts->spi->irq);
 	return 0;
 }
 
 static int tcm_resume(struct device *dev)
 {
 	struct tcm_ts *ts = dev_get_drvdata(dev);
-	int irq = ts->spi->irq;
 
-	if (!READ_ONCE(ts->suspended)) {
-		enable_irq(irq);
-		return 0;
-	}
-
-	disable_irq_wake(irq);
-	/* The IRQ thread can't be in its deferral once this returns. */
-	synchronize_irq(irq);
-	WRITE_ONCE(ts->suspended, false);
-	if (READ_ONCE(ts->irq_deferred)) {
-		WRITE_ONCE(ts->irq_deferred, false);
-		/* Still asserted, so the thread now reads what woke us. */
-		enable_irq(irq);
-	}
+	enable_irq(ts->spi->irq);
 	return 0;
 }
 
