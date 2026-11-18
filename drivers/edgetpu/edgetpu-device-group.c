@@ -1636,23 +1636,20 @@ static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 					   struct edgetpu_mapping *map,
 					   const struct edgetpu_sync_ioctl *arg)
 {
+	enum edgetpu_context_id context_id =
+		edgetpu_group_context_id_locked(group);
 	struct edgetpu_mapping *scratch_map;
 	struct rb_node *node;
 	phys_addr_t phys = 0;
 	u64 scratch_iova = 0;
-	u32 queue_size, tail, slot;
-	u8 *cq, *payload;
-	int i, ret;
+	u8 *payload;
+	int ret, prot;
 
 	if (arg->size < 0x80 || arg->size > 0x1000 ||
 	    !group->vii.mailbox || !group->vii.cmd_queue_mem.vaddr)
 		return 0;
-	queue_size = group->vii.mailbox->cmd_queue_size;
-	if (!queue_size)
-		return 0;
-	etdev_info(group->etdev,
-		   "VII sync candidate iova %#llx size %llu queue %u\n",
-		   arg->device_address, (unsigned long long)arg->size, queue_size);
+	etdev_info(group->etdev, "VII sync candidate iova %#llx size %llu\n",
+		   arg->device_address, (unsigned long long)arg->size);
 	payload = kmalloc(arg->size, GFP_KERNEL);
 	if (!payload)
 		return -ENOMEM;
@@ -1670,31 +1667,36 @@ static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 		}
 	}
 	if (!scratch_iova) {
+		for (node = rb_first(&group->dmabuf_mappings.rb); node;
+		     node = rb_next(node)) {
+			scratch_map = container_of(node, struct edgetpu_mapping,
+						   node);
+			if (scratch_map->map_size >= 0x100000) {
+				scratch_iova = scratch_map->device_address;
+				break;
+			}
+		}
+	}
+	if (!scratch_iova) {
 		ret = -EINVAL;
 		goto out;
 	}
 	*(u64 *)(payload + 56) = scratch_iova;
-	cq = group->vii.cmd_queue_mem.vaddr;
-	tail = EDGETPU_MAILBOX_CMD_QUEUE_READ(group->vii.mailbox, tail);
-	for (i = 0; i < queue_size; i++) {
-		slot = (CIRCULAR_QUEUE_REAL_INDEX(tail) + queue_size - 1 - i) %
-			queue_size;
-		if (*(u64 *)(cq + slot * 48 + 16) == arg->device_address &&
-		    *(u32 *)(cq + slot * 48 + 24) == 0x80)
-			break;
-	}
-	if (i == queue_size) {
-		ret = 0;
-		goto out;
-	}
 	ret = edgetpu_kci_lowmem_write(group->etdev, payload, arg->size, &phys);
-	if (!ret) {
-		*(u64 *)(cq + slot * 48 + 16) = phys;
+	if (ret)
+		goto out;
+	/* The runtime writes its command after this sync. Keep its IOVA but point
+	 * it at the finalized low-memory payload in the group's IOMMU domain. */
+	edgetpu_mmu_remove_translation(group->etdev, arg->device_address,
+				       PAGE_ALIGN(arg->size), context_id);
+	prot = mmu_flag_to_iommu_prot(0, group->etdev->dev, map->dir);
+	ret = edgetpu_mmu_add_translation(group->etdev, arg->device_address, phys,
+					 PAGE_ALIGN(arg->size), prot, context_id);
+	if (!ret)
 		etdev_info(group->etdev,
-			   "VII setup payload %pad scratch %#llx slot %u bytes %llu\n",
-			   &phys, scratch_iova, slot,
+			   "VII setup mapping iova %#llx phys %pad scratch %#llx bytes %llu\n",
+			   arg->device_address, &phys, scratch_iova,
 			   (unsigned long long)arg->size);
-	}
 out:
 	kfree(payload);
 	return ret;
