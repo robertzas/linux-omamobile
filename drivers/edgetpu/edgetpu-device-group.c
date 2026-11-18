@@ -1644,12 +1644,15 @@ static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 	u8 *cq, *payload;
 	int i, ret;
 
-	if (arg->size != 0x80 || !group->vii.mailbox ||
-	    !group->vii.cmd_queue_mem.vaddr)
+	if (arg->size < 0x80 || arg->size > 0x1000 ||
+	    !group->vii.mailbox || !group->vii.cmd_queue_mem.vaddr)
 		return 0;
 	queue_size = group->vii.mailbox->cmd_queue_size;
 	if (!queue_size)
 		return 0;
+	etdev_info(group->etdev,
+		   "VII sync candidate iova %#llx size %u queue %u\n",
+		   arg->device_address, arg->size, queue_size);
 	payload = kmalloc(arg->size, GFP_KERNEL);
 	if (!payload)
 		return -ENOMEM;
@@ -1673,14 +1676,14 @@ static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 	*(u64 *)(payload + 56) = scratch_iova;
 	cq = group->vii.cmd_queue_mem.vaddr;
 	tail = EDGETPU_MAILBOX_CMD_QUEUE_READ(group->vii.mailbox, tail);
-	for (i = 0; i < 2; i++) {
+	for (i = 0; i < queue_size; i++) {
 		slot = (CIRCULAR_QUEUE_REAL_INDEX(tail) + queue_size - 1 - i) %
 			queue_size;
 		if (*(u64 *)(cq + slot * 48 + 16) == arg->device_address &&
-		    *(u32 *)(cq + slot * 48 + 24) == arg->size)
+		    *(u32 *)(cq + slot * 48 + 24) == 0x80)
 			break;
 	}
-	if (i == 2) {
+	if (i == queue_size) {
 		ret = 0;
 		goto out;
 	}
@@ -1688,8 +1691,8 @@ static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 	if (!ret) {
 		*(u64 *)(cq + slot * 48 + 16) = phys;
 		etdev_info(group->etdev,
-			   "VII setup payload %pad scratch %#llx slot %u\n",
-			   &phys, scratch_iova, slot);
+			   "VII setup payload %pad scratch %#llx slot %u bytes %u\n",
+			   &phys, scratch_iova, slot, arg->size);
 	}
 out:
 	kfree(payload);
