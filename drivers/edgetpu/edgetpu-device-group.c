@@ -1626,6 +1626,76 @@ int edgetpu_device_group_unmap(struct edgetpu_device_group *group,
 	return 0;
 }
 
+/*
+ * The Janeiro firmware reads a setup payload through its physical address and
+ * needs the runtime's scratch mapping in the payload. The stock runtime writes
+ * the command through its userspace queue, so fix it here before the doorbell
+ * instead of relying on libc interposition in each client.
+ */
+static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
+					   struct edgetpu_mapping *map,
+					   const struct edgetpu_sync_ioctl *arg)
+{
+	struct edgetpu_mapping *scratch_map;
+	struct rb_node *node;
+	phys_addr_t phys = 0;
+	u64 scratch_iova = 0;
+	u32 queue_size, tail, slot;
+	u8 *cq, *payload;
+	int i, ret;
+
+	if (arg->size != 0x80 || !group->vii.mailbox ||
+	    !group->vii.cmd_queue_mem.vaddr)
+		return 0;
+	queue_size = group->vii.mailbox->cmd_queue_size;
+	if (!queue_size)
+		return 0;
+	payload = kmalloc(arg->size, GFP_KERNEL);
+	if (!payload)
+		return -ENOMEM;
+	if (sg_copy_buffer(map->sgt.sgl, map->sgt.nents, payload, arg->size,
+			   arg->offset, true) != arg->size) {
+		ret = -EFAULT;
+		goto out;
+	}
+	for (node = rb_first(&group->host_mappings.rb); node;
+	     node = rb_next(node)) {
+		scratch_map = container_of(node, struct edgetpu_mapping, node);
+		if (scratch_map != map && scratch_map->map_size >= 0x100000) {
+			scratch_iova = scratch_map->device_address;
+			break;
+		}
+	}
+	if (!scratch_iova) {
+		ret = -EINVAL;
+		goto out;
+	}
+	*(u64 *)(payload + 56) = scratch_iova;
+	cq = group->vii.cmd_queue_mem.vaddr;
+	tail = EDGETPU_MAILBOX_CMD_QUEUE_READ(group->vii.mailbox, tail);
+	for (i = 0; i < 2; i++) {
+		slot = (CIRCULAR_QUEUE_REAL_INDEX(tail) + queue_size - 1 - i) %
+			queue_size;
+		if (*(u64 *)(cq + slot * 48 + 16) == arg->device_address &&
+		    *(u32 *)(cq + slot * 48 + 24) == arg->size)
+			break;
+	}
+	if (i == 2) {
+		ret = 0;
+		goto out;
+	}
+	ret = edgetpu_kci_lowmem_write(group->etdev, payload, arg->size, &phys);
+	if (!ret) {
+		*(u64 *)(cq + slot * 48 + 16) = phys;
+		etdev_info(group->etdev,
+			   "VII setup payload %pad scratch %#llx slot %u\n",
+			   &phys, scratch_iova, slot);
+	}
+out:
+	kfree(payload);
+	return ret;
+}
+
 int edgetpu_device_group_sync_buffer(struct edgetpu_device_group *group,
 				     const struct edgetpu_sync_ioctl *arg)
 {
@@ -1665,6 +1735,8 @@ int edgetpu_device_group_sync_buffer(struct edgetpu_device_group *group,
 	hmap = container_of(map, struct edgetpu_host_map, map);
 	ret = group_sync_host_map(group, hmap, arg->offset, arg->size, dir,
 				  arg->flags & EDGETPU_SYNC_FOR_CPU);
+	if (!ret)
+		ret = edgetpu_group_vii_setup_payload(group, map, arg);
 unlock_mapping:
 	edgetpu_mapping_unlock(&group->host_mappings);
 unlock_group:

@@ -361,6 +361,10 @@ int edgetpu_kci_join_group(struct edgetpu_kci *kci, u8 n_dies, u8 vid);
 /* Informs the TPU to leave the group it currently belongs to. */
 int edgetpu_kci_leave_group(struct edgetpu_kci *kci);
 
+/* Copy a firmware payload into DMA32 memory and return its physical address. */
+int edgetpu_kci_lowmem_write(struct edgetpu_dev *etdev, const void *payload,
+			     size_t size, phys_addr_t *phys);
+
 /* debugfs mappings dump */
 void edgetpu_kci_mappings_show(struct edgetpu_dev *etdev, struct seq_file *s);
 
