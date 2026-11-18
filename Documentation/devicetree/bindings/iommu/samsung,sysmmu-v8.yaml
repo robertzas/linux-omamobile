@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+%YAML 1.2
+---
+$id: http://devicetree.org/schemas/iommu/samsung,sysmmu-v8.yaml#
+$schema: http://devicetree.org/meta-schemas/core.yaml#
+
+title: Samsung SysMMU v8 IOMMU
+
+maintainers:
+  - Derek Ross <derekross@gmail.com>
+
+description: |
+  Samsung's SysMMU v8 translates the I/O virtual addresses of one bus master
+  (its port) on the Exynos and Google Tensor SoCs. It is a different register
+  block from the older Exynos System MMU (samsung,exynos-sysmmu) and is
+  described here from Google's GPL-2.0 gs201 driver (samsung-iommu.c), which
+  this tree ports.
+
+  The node describes the non-secure register window in reg. The secure alias,
+  when the platform has one, is a separate window given by
+  sysmmu,secure_base, and its fault interrupt is the second entry in
+  interrupts. The master device points at this node with iommus and gets the
+  default (unmanaged) domain; the driver does not implement AUX domains.
+
+properties:
+  compatible:
+    const: samsung,sysmmu-v8
+
+  reg:
+    maxItems: 1
+
+  interrupts:
+    minItems: 1
+    maxItems: 2
+    description: |
+      The non-secure fault interrupt, then optionally the secure fault
+      interrupt. The driver takes index 0 for the normal faults and index 1
+      for the secure ones when sysmmu,secure-irq is present.
+
+  qos:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    maximum: 15
+    description: |
+      The QoS value programmed into the SysMMU (0-15). When the property is
+      absent the driver leaves the QoS register alone.
+
+  sysmmu,secure-irq:
+    type: boolean
+    description: |
+      The SysMMU has a secure fault interrupt (the second interrupts entry)
+      and a secure register window at sysmmu,secure_base.
+
+  sysmmu,secure_base:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      Physical base address of the secure register window. Required when
+      sysmmu,secure-irq is present; the driver reads it even when it only
+      masks the secure interrupt.
+
+  port-name:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: |
+      Name of the bus master port this instance translates for, used in
+      diagnostics. Stock names the TPU's instance "TPU".
+
+  '#iommu-cells':
+    const: 0
+
+  sysmmu,no-s2pf:
+    type: boolean
+    description: |
+      The instance has no S2PF (stage-2 page fault) reporting, so the driver
+      must not wait for one. Stock sets it on the TPU's instance.
+
+  sysmmu,hide-page-fault:
+    type: boolean
+    description: |
+      Do not log page faults for this instance.
+
+  sysmmu,async-fault:
+    type: boolean
+    description: |
+      Take page faults asynchronously (the fault interrupt is threaded) and
+      report them to the attached device's fault handler.
+
+  panic-action:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      What the driver does with an unrecoverable fault: 1 (the default)
+      panics the phone, any other value leaves the action to the DPM policy
+      hook. Use the default unless the board has a tested recovery path.
+
+  sysmmu,default_tlb:
+    $ref: /schemas/types.yaml#/definitions/uint32
+    description: |
+      TLB configuration used when no sysmmu,tlb_property entry matches, built
+      with TLB_CFG() from dt-bindings/soc/samsung,sysmmu-v8.h.
+
+  sysmmu,tlb_property:
+    $ref: /schemas/types.yaml#/definitions/uint32-matrix
+    items:
+      minItems: 4
+      maxItems: 4
+    description: |
+      Per-stream TLB configuration entries, four cells each: the TLB index
+      this entry configures, the TLB configuration (TLB_CFG()), the direction
+      to match (DIR_*) and the stream ID match (SYSMMU_ID_MASK()).
+
+  samsung,unmanaged-domain:
+    type: boolean
+    description: |
+      Do not create an IOMMU group for this instance; its domain is managed
+      by the master device. The TPU's instance does not set it.
+
+  power-domains:
+    maxItems: 1
+    description: |
+      The power domain that holds the SysMMU's registers. Optional: a board
+      whose domain is left on by the bootloader (the TPU's first-light case)
+      omits it, and the driver then does not manage the domain.
+
+required:
+  - compatible
+  - reg
+  - interrupts
+  - '#iommu-cells'
+
+dependencies:
+  sysmmu,secure-irq: [ "sysmmu,secure_base" ]
+
+additionalProperties: false
+
+examples:
+  - |
+    #include <dt-bindings/interrupt-controller/arm-gic.h>
+    #include <dt-bindings/soc/samsung,sysmmu-v8.h>
+
+    iommu@1cc40000 {
+        compatible = "samsung,sysmmu-v8";
+        reg = <0x1cc40000 0x10000>;
+        interrupts = <GIC_SPI 100 IRQ_TYPE_LEVEL_HIGH>,
+                     <GIC_SPI 101 IRQ_TYPE_LEVEL_HIGH>;
+        qos = <15>;
+        sysmmu,secure-irq;
+        sysmmu,secure_base = <0x1cc50000>;
+        port-name = "TPU";
+        #iommu-cells = <0>;
+        sysmmu,no-s2pf;
+        sysmmu,default_tlb = <TLB_CFG(BL1, PREFETCH_PREDICTION)>;
+        sysmmu,tlb_property =
+            <1 TLB_CFG(BL1, PREFETCH_PREDICTION) DIR_READ SYSMMU_ID_MASK(0x4, 0xC)>,
+            <2 TLB_CFG(BL1, PREFETCH_PREDICTION) DIR_RW SYSMMU_ID_MASK(0x8, 0xC)>,
+            <3 TLB_CFG(BL1, PREFETCH_PREDICTION) DIR_RW SYSMMU_ID_MASK(0xC, 0xC)>;
+        sysmmu,async-fault;
+    };

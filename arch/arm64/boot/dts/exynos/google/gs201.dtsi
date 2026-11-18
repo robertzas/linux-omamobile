@@ -10,6 +10,8 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/soc/samsung,exynos-usi.h>
 #include <dt-bindings/thermal/thermal.h>
+#include <dt-bindings/interrupt-controller/gs201.h>
+#include <dt-bindings/soc/samsung,sysmmu-v8.h>
 
 / {
 	compatible = "google,gs201";
@@ -721,6 +723,10 @@
 		};
 	};
 
+	tpu_cooling: tpu-cooling {
+		#cooling-cells = <2>;
+	};
+
 	timer {
 		compatible = "arm,armv8-timer";
 		interrupts = <GIC_PPI 13 (GIC_CPU_MASK_SIMPLE(8) | IRQ_TYPE_LEVEL_LOW)>,
@@ -849,11 +855,19 @@
 		 */
 		ect@90000000 { reg = <0x0 0x90000000 0x3a000>; no-map; };
 		gsa@90200000 { reg = <0x0 0x90200000 0x400000>; no-map; };
-		tpu-ctx@91e00000 { reg = <0x0 0x91e00000 0x1200000>; no-map; };
-		tpu-fw@93000000 { reg = <0x0 0x93000000 0x1000000>; no-map; };
+		tpu_fw_ctx_reserved: tpu-ctx@91e00000 { reg = <0x0 0x91e00000 0x1200000>; no-map; };
+		tpu_fw_reserved: tpu-fw@93000000 { reg = <0x0 0x93000000 0x1000000>; no-map; };
 		aoc@94000000 { reg = <0x0 0x94000000 0x3000000>; no-map; };
 		xhci-dma@97000000 { reg = <0x0 0x97000000 0x400000>; no-map; };
-		gxp@98000000 { reg = <0x0 0x98000000 0x500000>; no-map; };
+		/* GXP firmware carveout and its shared firmware-data scratchpad. */
+		gxp_fw_reserved: gxp-fw@98000000 {
+			reg = <0x0 0x98000000 0x400000>;
+			no-map;
+		};
+		gxp_scratchpad_reserved: gxp-scratchpad@98400000 {
+			reg = <0x0 0x98400000 0x100000>;
+			no-map;
+		};
 		seclog@c3000000 { reg = <0x0 0xc3000000 0x80000>; no-map; };
 		dss@d8100000 { reg = <0x0 0xd8100000 0x5f20000>; no-map; };
 		cp-rmem1@e8000000 { reg = <0x0 0xe8000000 0x2000000>; no-map; };
@@ -1723,6 +1737,126 @@
 			reg = <0x17c90000 0x1000>, <0x17c60000 0x10000>;
 			reg-names = "mbox", "s2mpu";
 			interrupts = <GIC_SPI 363 IRQ_TYPE_LEVEL_HIGH>;
+			status = "disabled";
+		};
+
+		sysmmu_group: sysmmu-group {
+			compatible = "samsung,sysmmu-group";
+		};
+
+		/*
+		 * T2: the TPU SysMMU and TPU exist but stay disabled. The TPU power
+		 * domain and S2MPU programming are not ported yet, so these nodes have
+		 * no power-domains or s2mpus. Enabling them is a phone step under the
+		 * T2 runbook, one node at a time.
+		 */
+		sysmmu_tpu: sysmmu@1cc40000 {
+			compatible = "samsung,sysmmu-v8";
+			reg = <0x1CC40000 0x10000>;
+			interrupts = <0 IRQ_SYSMMU_S1_NS_TPU_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_SYSMMU_S1_S_TPU_TPU  IRQ_TYPE_LEVEL_HIGH>;
+			qos = <15>;
+			sysmmu,secure-irq;
+			sysmmu,secure_base = <0x1CC50000>;
+			port-name = "TPU";
+			#iommu-cells = <0>;
+			sysmmu,no-s2pf;
+			sysmmu,default_tlb = <TLB_CFG(BL1, PREFETCH_PREDICTION)>;
+			sysmmu,tlb_property =
+				<1 TLB_CFG(BL1, PREFETCH_PREDICTION) DIR_READ
+				   SYSMMU_ID_MASK(0x4, 0xC)>,
+				<2 TLB_CFG(BL1, PREFETCH_PREDICTION) DIR_RW
+				   SYSMMU_ID_MASK(0x8, 0xC)>,
+				<3 TLB_CFG(BL1, PREFETCH_PREDICTION) DIR_RW
+				   SYSMMU_ID_MASK(0xC, 0xC)>;
+			sysmmu,async-fault;
+			status = "disabled";
+		};
+
+		/*
+		 * T2: disabled. The driver is blacklisted; no TPU register is touched.
+		 */
+		edgetpu: janeiro@1ce00000 {
+			compatible = "google,darwinn";
+			#dma-address-cells = <1>;
+			#dma-size-cells = <1>;
+			/* TPU uses regions under 0x18000000 for special purpose */
+			dma-window = <0x18000000 0xE7FFF000>;
+			reg = <0x1CE00000 0x200000
+			       0x1CCF0000 0x10000>;
+			reg-names = "tpu", "ssmt";
+			interrupts = <0 IRQ_MAILBOX_TPU2AP_NS_TPU_0_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_1_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_2_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_3_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_4_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_5_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_6_TPU IRQ_TYPE_LEVEL_HIGH>,
+				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_7_TPU IRQ_TYPE_LEVEL_HIGH>;
+			iommus = <&sysmmu_tpu>;
+			samsung,iommu-group = <&sysmmu_group>;
+			memory-region = <&tpu_fw_reserved>, <&tpu_fw_ctx_reserved>;
+			edgetpu,shareability = <0x1cc20000>;
+			gsa-device = <&gsa>;
+			tpu_dvfs_table_size = <7 2>; /* <row col> */
+			tpu_dvfs_table = <
+				/* freq    power(mW) */
+				1066000   4420
+				 967000   4101
+				 845000   2578
+				 712000   1982
+				 627000   1749
+				 455000   1277
+				 226000      0
+			>;
+			status = "disabled";
+		};
+
+		/*
+		 * T6: the GXP DSP that hosts the Tachyon stack (TPU-PLAN.md
+		 * U84). Disabled: drivers/gxp maps the AUR window and registers
+		 * /dev/gxp; a sysfs-gated bring-up powers BLK_AUR and reads the
+		 * revision, and the gxp-probe overlay enables the node.
+		 */
+		gxp: gxp@25c00000 {
+			compatible = "google,gxp";
+			#dma-address-cells = <1>;
+			#dma-size-cells = <1>;
+			dma-window = <0x1000 0xfffff000>;
+			gcip-dma-window = <0x30000000 0xc0000000>;
+			gcip-reserved-map = <0x80000000 0x1000>;
+			pasid-num-bits = <3>;
+			reg = <0x25c00000 0x1400000>,
+			      <0x18380000 0x1000>,
+			      <0x183a0000 0x1000>,
+			      <0x183c0000 0x1000>,
+			      <0x183e0000 0x1000>,
+			      <0x25a00000 0x1000>,
+			      <0x25ad0000 0x10000>,
+			      <0x25ae0000 0x10000>;
+			reg-names = "aur", "mailbox0", "mailbox1", "mailbox2",
+				    "mailbox3", "cmu", "ssmt_idma",
+				    "ssmt_inst_data";
+			interrupts = <0 0x4f 4>, <0 0x50 4>, <0 0x51 4>, <0 0x52 4>;
+			gsa-device = <&gsa>;
+			tpu-device = <&edgetpu>;
+			samsung,acpm-ipc = <&acpm_ipc>;
+			gxp-fw-region = <&gxp_fw_reserved>;
+			gxp-scratchpad-region = <&gxp_scratchpad_reserved>;
+			/*
+			 * Stock's property is two cells (<0x0 0xc0000>); the value
+			 * puts the TPU's external mailbox at 0x1cec0000 (the
+			 * GXP_IOVA_EXT_TPU_MBX value), inside janeiro's register
+			 * window. A page offset makes the IOMMU map fail (U190).
+			 */
+			gxp-tpu-mbx-offset = <0xc0000>;
+			gxp-memory-per-core = <0x200>;
+			/* Stock's AUR DVFS pairs: <frequency voltage> (U84). */
+			gcip-dvfs-table-size = <7 2>;
+			gcip-dvfs-table = <0x104028 0x4e>, <0xd2348 0x3a>,
+					  <0xae128 0x28>, <0x88b80 0x1b>,
+					  <0x56ab8 0x14>, <0x3e800 0x10>,
+					  <0x2b750 0xd>;
 			status = "disabled";
 		};
 
