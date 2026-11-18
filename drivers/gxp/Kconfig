@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0
+config GXP
+	tristate "Google GXP DSP (gs201)"
+	help
+	  Skeleton driver for the Google GXP DSP on gs201 ("google,gxp").
+	  It maps the AUR window and registers /dev/gxp for the userspace
+	  Tachyon stack, but touches no register, no firmware and no mailbox
+	  yet. Say M to build it as a module.
