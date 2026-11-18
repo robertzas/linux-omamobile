@@ -37,6 +37,7 @@
 #include <linux/gfp.h>
 #include <linux/mm.h>
 #include "edgetpu-internal.h"
+#include "edgetpu-mobile-platform.h"
 #include "edgetpu-iremap-pool.h"
 #include "edgetpu-kci.h"
 #include "edgetpu-mapping.h"
@@ -1134,6 +1135,36 @@ static struct page *edgetpu_kci_lowpage;
 static struct page *edgetpu_kci_lowpage2;
 static struct page *edgetpu_kci_scan[160];
 static size_t edgetpu_kci_lowpage_size;
+static void *edgetpu_kci_ctx_vaddr;
+static bool edgetpu_kci_ctx_active;
+static phys_addr_t edgetpu_kci_lowmem_dma;
+
+static int edgetpu_kci_ctx_set(struct edgetpu_dev *etdev, size_t size)
+{
+	struct edgetpu_mobile_platform_dev *etmdev = to_mobile_dev(etdev);
+	const size_t offset = 0x400000;
+	size_t region_size;
+
+	if (etmdev->fw_ctx_size <= offset)
+		return -ENODEV;
+	region_size = etmdev->fw_ctx_size - offset;
+	if (size > region_size)
+		return -E2BIG;
+	if (!edgetpu_kci_ctx_vaddr) {
+		edgetpu_kci_ctx_vaddr = memremap(etmdev->fw_ctx_paddr + offset,
+						 region_size, MEMREMAP_WC);
+		if (!edgetpu_kci_ctx_vaddr)
+			return -ENOMEM;
+	}
+	memcpy(edgetpu_kci_ctx_vaddr, edgetpu_kci_payload,
+	       min_t(size_t, edgetpu_kci_payload_len, size));
+	edgetpu_kci_lowmem_dma = etmdev->fw_ctx_paddr + offset;
+	edgetpu_kci_ctx_active = true;
+	edgetpu_kci_lowpage_size = size;
+	etdev_info(etdev, "kci ctx graph size %zu phys %pap payload %zu\n",
+		   size, &edgetpu_kci_lowmem_dma, edgetpu_kci_payload_len);
+	return 0;
+}
 
 /*
  * Bring-up: a client has to put a VII payload at a physical address for the
@@ -1142,9 +1173,12 @@ static size_t edgetpu_kci_lowpage_size;
  */
 static int edgetpu_kci_lowmem_get(void *data, u64 *val)
 {
-	if (!edgetpu_kci_lowpage)
+	if (edgetpu_kci_lowpage)
+		*val = page_to_phys(edgetpu_kci_lowpage);
+	else if (edgetpu_kci_ctx_active)
+		*val = edgetpu_kci_lowmem_dma;
+	else
 		return -ENODATA;
-	*val = page_to_phys(edgetpu_kci_lowpage);
 	return 0;
 }
 
@@ -1158,6 +1192,10 @@ static int edgetpu_kci_lowmem_set(void *data, u64 val)
 
 	if (size > 64 * 1024 * 1024)
 		return -EINVAL;
+	if (edgetpu_kci_ctx_active) {
+		edgetpu_kci_ctx_active = false;
+		edgetpu_kci_lowmem_dma = 0;
+	}
 	if (edgetpu_kci_lowpage) {
 		if (edgetpu_kci_lowpage2) {
 			__free_pages(edgetpu_kci_lowpage, MAX_PAGE_ORDER);
@@ -1169,6 +1207,8 @@ static int edgetpu_kci_lowmem_set(void *data, u64 val)
 		}
 		edgetpu_kci_lowpage = NULL;
 	}
+	if (size > 0x100000)
+		return edgetpu_kci_ctx_set(etdev, size);
 	order = get_order(size);
 	if (size > (PAGE_SIZE << (MAX_PAGE_ORDER)) &&
 	    size <= (2 * (PAGE_SIZE << (MAX_PAGE_ORDER)))) {
@@ -1243,6 +1283,8 @@ int edgetpu_kci_lowmem_write(struct edgetpu_dev *etdev, const void *payload,
 	ret = edgetpu_kci_lowmem_set(etdev, size);
 	if (!ret && edgetpu_kci_lowpage)
 		*phys = page_to_phys(edgetpu_kci_lowpage);
+	else if (!ret && edgetpu_kci_ctx_active)
+		*phys = edgetpu_kci_lowmem_dma;
 	else if (!ret)
 		ret = -ENOMEM;
 	return ret;
