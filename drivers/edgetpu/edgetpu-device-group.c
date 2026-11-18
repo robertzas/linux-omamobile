@@ -1651,8 +1651,8 @@ static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 	if (!queue_size)
 		return 0;
 	etdev_info(group->etdev,
-		   "VII sync candidate iova %#llx size %u queue %u\n",
-		   arg->device_address, arg->size, queue_size);
+		   "VII sync candidate iova %#llx size %llu queue %u\n",
+		   arg->device_address, (unsigned long long)arg->size, queue_size);
 	payload = kmalloc(arg->size, GFP_KERNEL);
 	if (!payload)
 		return -ENOMEM;
@@ -1691,8 +1691,9 @@ static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 	if (!ret) {
 		*(u64 *)(cq + slot * 48 + 16) = phys;
 		etdev_info(group->etdev,
-			   "VII setup payload %pad scratch %#llx slot %u bytes %u\n",
-			   &phys, scratch_iova, slot, arg->size);
+			   "VII setup payload %pad scratch %#llx slot %u bytes %llu\n",
+			   &phys, scratch_iova, slot,
+			   (unsigned long long)arg->size);
 	}
 out:
 	kfree(payload);
