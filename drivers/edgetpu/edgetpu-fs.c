@@ -1231,6 +1231,23 @@ static int edgetpu_kci_lowmem_set(void *data, u64 val)
 	return 0;
 }
 
+int edgetpu_kci_lowmem_write(struct edgetpu_dev *etdev, const void *payload,
+			     size_t size, phys_addr_t *phys)
+{
+	int ret;
+
+	if (!size || size > EDGETPU_KCI_PAYLOAD_MAX)
+		return -EINVAL;
+	memcpy(edgetpu_kci_payload, payload, size);
+	edgetpu_kci_payload_len = size;
+	ret = edgetpu_kci_lowmem_set(etdev, size);
+	if (!ret && edgetpu_kci_lowpage)
+		*phys = page_to_phys(edgetpu_kci_lowpage);
+	else if (!ret)
+		ret = -ENOMEM;
+	return ret;
+}
+
 DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_lowmem, edgetpu_kci_lowmem_get,
 			 edgetpu_kci_lowmem_set, "%llx\n");
 
