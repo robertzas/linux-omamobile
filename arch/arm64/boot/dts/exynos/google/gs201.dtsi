@@ -1830,6 +1830,8 @@
 				     <0 IRQ_MAILBOX_TPU2AP_NS_TPU_7_TPU IRQ_TYPE_LEVEL_HIGH>;
 			iommus = <&sysmmu_tpu>;
 			samsung,iommu-group = <&sysmmu_group>;
+			/* Contexts 1-7 are SysMMU VIDs 1-7 (PASID domains). */
+			pasid-num-bits = <3>;
 			memory-region = <&tpu_fw_reserved>, <&tpu_fw_ctx_reserved>;
 			edgetpu,shareability = <0x1cc20000>;
 			gsa-device = <&gsa>;
