@@ -20,6 +20,7 @@
 
 #define ACPM_DVFS_FREQ_REQ		0
 #define ACPM_DVFS_FREQ_GET		1
+#define ACPM_DVFS_POLICY_REQ		4
 
 static void acpm_dvfs_init_set_rate_cmd(u32 cmd[4], unsigned int clk_id,
 					unsigned long rate)
@@ -39,6 +40,27 @@ int acpm_dvfs_set_rate(struct acpm_handle *handle,
 
 	acpm_dvfs_init_set_rate_cmd(cmd, clk_id, rate);
 	acpm_set_xfer(&xfer, cmd, ARRAY_SIZE(cmd), acpm_chan_id, false);
+
+	return acpm_do_xfer(handle, &xfer);
+}
+
+/*
+ * A policy is a ceiling on the domain's rate that the firmware applies to
+ * every request for it, including those that do not come from Linux (an
+ * accelerator's own firmware asking for a level).
+ */
+int acpm_dvfs_set_policy(struct acpm_handle *handle,
+			 unsigned int acpm_chan_id, unsigned int clk_id,
+			 unsigned long rate)
+{
+	struct acpm_xfer xfer = {0};
+	u32 cmd[4];
+
+	cmd[0] = FIELD_PREP(ACPM_DVFS_ID, clk_id);
+	cmd[1] = rate / HZ_PER_KHZ;
+	cmd[2] = FIELD_PREP(ACPM_DVFS_REQ_TYPE, ACPM_DVFS_POLICY_REQ);
+	cmd[3] = ktime_to_ms(ktime_get());
+	acpm_set_xfer(&xfer, cmd, ARRAY_SIZE(cmd), acpm_chan_id, true);
 
 	return acpm_do_xfer(handle, &xfer);
 }
