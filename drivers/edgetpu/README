@@ -1,0 +1,22 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+Edge TPU (Janeiro) driver
+=========================
+
+The Edge TPU of Google's gs201 (Tensor G2). Source:
+https://android.googlesource.com/kernel/google-modules/edgetpu/janeiro at
+ae39d756d3a3 (GPL-2.0), Google's Janeiro chip files plus the mobile Edge TPU
+framework they share with Google's other TPU drivers, and six vendor headers
+from https://android.googlesource.com/kernel/google-modules/soc/gs at
+057ab18a9cc0 under include/soc/google/. The first commit that adds this
+directory has them unchanged; the commits after it are the local changes.
+Keep Google's notices with the files.
+
+Build: CONFIG_EDGETPU_FRAMEWORK and CONFIG_JANEIRO give janeiro.ko. It uses
+the GSA driver (drivers/soc/google/gsa.c, <linux/gsa/gsa_tpu.h>) to load and
+start the firmware, the Samsung SysMMU v8 driver for its contexts and the ACPM
+protocol for its power states. Do not add a fallback gsa_tpu.h under this
+directory: it would shadow the real interface.
+
+The driver requests google/edgetpu-janeiro.fw, Google's signed firmware,
+which is not redistributable: it comes from the owner's own factory image.

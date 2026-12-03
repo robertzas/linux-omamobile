@@ -964,25 +964,25 @@ err_put_fd:
 
 static int _edgetpu_sync_fence_signal(struct dma_fence *fence, int errno, bool ignore_signaled)
 {
-	int ret;
+	unsigned long flags;
+	bool already;
 
-	spin_lock_irq(fence->lock);
+	dma_fence_lock_irqsave(fence, flags);
 	/* don't signal fence twice */
-	if (unlikely(test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags))) {
-		ret = ignore_signaled ? 0 : -EINVAL;
+	already = test_bit(DMA_FENCE_FLAG_SIGNALED_BIT, &fence->flags);
+	if (unlikely(already))
 		goto out_unlock;
-	}
 	pr_debug("%s: %s-%s%llu-" SEQ_FMT " errno=%d\n", __func__,
 		 fence->ops->get_driver_name(fence),
 		 fence->ops->get_timeline_name(fence), fence->context,
 		 fence->seqno, errno);
 	if (errno)
 		dma_fence_set_error(fence, errno);
-	ret = dma_fence_signal_locked(fence);
+	dma_fence_signal_locked(fence);
 
 out_unlock:
-	spin_unlock_irq(fence->lock);
-	return ret;
+	dma_fence_unlock_irqrestore(fence, flags);
+	return already ? (ignore_signaled ? 0 : -EINVAL) : 0;
 }
 
 int edgetpu_sync_fence_signal(struct edgetpu_signal_sync_fence_data *datap)
@@ -1088,5 +1088,5 @@ int edgetpu_sync_fence_debugfs_show(struct seq_file *s, void *unused)
 }
 
 #if LINUX_VERSION_CODE >= KERNEL_VERSION(5,16,0)
-MODULE_IMPORT_NS(DMA_BUF);
+MODULE_IMPORT_NS("DMA_BUF");
 #endif

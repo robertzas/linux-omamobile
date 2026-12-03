@@ -6,6 +6,7 @@
  */
 
 #include <linux/device.h>
+#include <linux/vmalloc.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
 #include <linux/gsa/gsa_tpu.h>
