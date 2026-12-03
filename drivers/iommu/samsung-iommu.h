@@ -45,6 +45,9 @@ struct sysmmu_drvdata {
 	unsigned int num_tlb;
 	int qos;
 	int attached_count[MAX_VIDS];
+	/* Where a fault on each VID is reported (under .lock) */
+	struct iommu_domain *fault_domain[MAX_VIDS];
+	struct device *fault_dev[MAX_VIDS];
 	int secure_irq;
 	unsigned int secure_base;
 	const unsigned int *reg_set;
@@ -225,4 +228,3 @@ irqreturn_t samsung_sysmmu_irq_thread(int irq, void *dev_id);
 irqreturn_t samsung_sysmmu_irq(int irq, void *dev_id);
 
 #endif /* __SAMSUNG_IOMMU_H */
-

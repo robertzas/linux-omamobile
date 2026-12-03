@@ -405,6 +405,19 @@ config IOMMU_DEBUG_PAGEALLOC
 	  line to activate the runtime checks.
 
 	  If unsure, say N.
+config SAMSUNG_IOMMU
+	tristate "Samsung SysMMU v8 (Google Tensor)"
+	depends on ARCH_EXYNOS || COMPILE_TEST
+	select IOMMU_DMA
+	select SAMSUNG_IOMMU_GROUP
+	help
+	  Support for the Samsung SysMMU v8 IOMMU found in Google Tensor SoCs.
+
+config SAMSUNG_IOMMU_GROUP
+	tristate "Samsung SysMMU group support"
+	help
+	  Group several SysMMU instances behind one IOMMU group.
+
 endif # IOMMU_SUPPORT
 
 source "drivers/iommu/generic_pt/Kconfig"

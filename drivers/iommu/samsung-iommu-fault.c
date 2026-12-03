@@ -5,7 +5,6 @@
 
 #define pr_fmt(fmt) "sysmmu: " fmt
 
-#include <linux/smc.h>
 #include <linux/arm-smccc.h>
 #include <linux/pm_runtime.h>
 
@@ -95,18 +94,6 @@ static char *sysmmu_fault_name[SYSMMU_FAULTS_NUM] = {
 	"PAGE FAULT",
 	"ACCESS FAULT",
 	"RESERVED",
-};
-
-static unsigned int sysmmu_fault_type[SYSMMU_FAULTS_NUM] = {
-	IOMMU_FAULT_REASON_WALK_EABT,
-	IOMMU_FAULT_REASON_PTE_FETCH,
-	IOMMU_FAULT_REASON_ACCESS,
-	IOMMU_FAULT_REASON_UNKNOWN,
-};
-
-struct samsung_sysmmu_fault_info {
-	struct sysmmu_drvdata *drvdata;
-	struct iommu_fault_event event;
 };
 
 static inline u32 __sysmmu_get_intr_status(struct sysmmu_drvdata *data,
@@ -499,102 +486,96 @@ irqreturn_t samsung_sysmmu_irq(int irq, void *dev_id)
 	return IRQ_WAKE_THREAD;
 }
 
-static int samsung_sysmmu_fault_notifier(struct device *dev, void *data)
+/*
+ * Report a fault to the domain attached at its VID. A handler that returns 0
+ * or -EAGAIN has taken it, and the driver clears the fault and carries on.
+ */
+static bool sysmmu_report_fault(struct sysmmu_drvdata *drvdata, unsigned int vid,
+				sysmmu_iova_t addr, bool is_secure)
 {
-	struct samsung_sysmmu_fault_info *fi;
-	struct sysmmu_clientdata *client;
-	struct sysmmu_drvdata *drvdata;
-	unsigned int i;
-	int ret, result = 0;
+	struct iommu_domain *domain;
+	bool handled = false;
+	unsigned long flags;
+	unsigned int info;
+	int flt, ret;
 
-	fi = (struct samsung_sysmmu_fault_info *)data;
-	drvdata = fi->drvdata;
+	if (vid >= MAX_VIDS)
+		return false;
 
-	client = (struct sysmmu_clientdata *) dev_iommu_priv_get(dev);
+	if (is_secure)
+		info = read_sec_info(MMU_SEC_REG(drvdata, IDX_FAULT_TRANS_INFO));
+	else
+		info = readl_relaxed(MMU_VM_REG(drvdata, IDX_FAULT_TRANS_INFO, vid));
+	flt = IS_READ_FAULT(info) ? IOMMU_FAULT_READ : IOMMU_FAULT_WRITE;
 
-	for (i = 0; i < client->sysmmu_count; i++) {
-		if (drvdata == client->sysmmus[i]) {
-			ret = iommu_report_device_fault(dev, &fi->event);
-			if (ret == -EAGAIN)
-				result = ret;
-			break;
-		}
+	spin_lock_irqsave(&drvdata->lock, flags);
+	domain = drvdata->fault_domain[vid];
+	if (domain) {
+		ret = report_iommu_fault(domain, drvdata->fault_dev[vid], addr, flt);
+		handled = ret == 0 || ret == -EAGAIN;
 	}
+	spin_unlock_irqrestore(&drvdata->lock, flags);
 
-	return result;
+	return handled;
 }
 
 irqreturn_t samsung_sysmmu_irq_thread(int irq, void *dev_id)
 {
 	unsigned int itype, vid;
-	int ret;
 	sysmmu_iova_t addr;
 	struct sysmmu_drvdata *drvdata = dev_id;
 	bool is_secure = (irq == drvdata->secure_irq);
-	struct iommu_group *group = drvdata->group;
-	enum iommu_fault_reason reason;
-	struct samsung_sysmmu_fault_info fi = {
-		.drvdata = drvdata,
-		.event.fault.type = IOMMU_FAULT_DMA_UNRECOV,
-	};
 	char fault_msg[128] = "Unspecified SysMMU fault";
+	bool handled;
 
 	/* Prevent power down while handling faults */
 	pm_runtime_get_sync(drvdata->dev);
 
 	sysmmu_get_interrupt_info(drvdata, &itype, &vid, &addr, is_secure);
-	reason = sysmmu_fault_type[itype];
+	handled = sysmmu_report_fault(drvdata, vid, addr, is_secure);
 
-	fi.event.fault.event.addr = addr;
-	fi.event.fault.event.pasid = vid;
-	if (vid)
-		fi.event.fault.event.flags |= IOMMU_FAULT_UNRECOV_PASID_VALID;
-	fi.event.fault.event.reason = reason;
-	if (reason == IOMMU_FAULT_REASON_PTE_FETCH)
-		fi.event.fault.type = IOMMU_FAULT_PAGE_REQ;
-
-	ret = iommu_group_for_each_dev(group, &fi,
-				       samsung_sysmmu_fault_notifier);
-	if (ret == -EAGAIN) {
+	if (handled) {
 		if (is_secure) {
 			if (drvdata->async_fault_mode && !drvdata->hide_page_fault)
 				sysmmu_show_secure_fault_information(drvdata, itype, addr);
-			ret = sysmmu_clear_interrupt(drvdata, true);
-			if (ret) {
-				if (drvdata->hide_page_fault)
-					sysmmu_show_secure_fault_information(drvdata, itype, addr);
-				dev_err(drvdata->dev, "Failed to clear secure fault (%d)\n", ret);
-				goto out;
-			}
-		} else  {
+		} else if (!drvdata->hide_page_fault) {
 			phys_addr_t pgtable;
 
 			pgtable = readl_relaxed(MMU_VM_REG(drvdata, IDX_FLPT_BASE, vid));
 			pgtable <<= PT_BASE_SHIFT;
-			if (!drvdata->hide_page_fault)
-				sysmmu_show_fault_info_simple(drvdata, itype, vid, addr, &pgtable);
-			sysmmu_clear_interrupt(drvdata, false);
+			sysmmu_show_fault_info_simple(drvdata, itype, vid, addr,
+						      &pgtable);
 		}
-		pm_runtime_put(drvdata->dev);
-		return IRQ_HANDLED;
-	}
-
-	if (drvdata->async_fault_mode || drvdata->hide_page_fault) {
+	} else if (drvdata->async_fault_mode || drvdata->hide_page_fault) {
 		if (is_secure)
 			sysmmu_show_secure_fault_information(drvdata, itype, addr);
 		else
 			sysmmu_show_fault_information(drvdata, itype, vid, addr);
 	}
 
-out:
-	sysmmu_get_fault_msg(drvdata, itype, vid, addr, is_secure, fault_msg, sizeof(fault_msg));
+	if (sysmmu_clear_interrupt(drvdata, is_secure)) {
+		/* A fault left pending would raise the interrupt again at once. */
+		dev_err(drvdata->dev, "Failed to clear secure fault, interrupt disabled\n");
+		disable_irq_nosync(irq);
+		handled = false;
+	}
+
+	if (handled) {
+		pm_runtime_put(drvdata->dev);
+		return IRQ_HANDLED;
+	}
+
+	sysmmu_get_fault_msg(drvdata, itype, vid, addr, is_secure, fault_msg,
+			     sizeof(fault_msg));
 
 	pm_runtime_put(drvdata->dev);
 
+	/* panic-action 1 in the device tree asks for a panic. */
 	if (drvdata->panic_action == GO_PANIC_ID)
-		panic(fault_msg);
-	else
-		dbg_snapshot_do_dpm_policy(drvdata->panic_action, fault_msg);
+		panic("%s", fault_msg);
+
+	dev_err_ratelimited(drvdata->dev, "unhandled fault: %s\n", fault_msg);
+	dbg_snapshot_do_dpm_policy(drvdata->panic_action, fault_msg);
 
 	return IRQ_HANDLED;
 }

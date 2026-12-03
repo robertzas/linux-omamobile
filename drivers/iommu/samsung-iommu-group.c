@@ -48,4 +48,5 @@ static struct platform_driver sysmmu_group_driver = {
 	.shutdown = sysmmu_group_device_shutdown,
 };
 module_platform_driver(sysmmu_group_driver);
+MODULE_DESCRIPTION("Samsung SysMMU v8 IOMMU group driver");
 MODULE_LICENSE("GPL v2");
