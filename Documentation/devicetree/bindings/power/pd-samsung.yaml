@@ -15,10 +15,14 @@ description: |+
 
 properties:
   compatible:
-    enum:
-      - google,gs101-pd
-      - samsung,exynos4210-pd
-      - samsung,exynos5433-pd
+    oneOf:
+      - enum:
+          - google,gs101-pd
+          - samsung,exynos4210-pd
+          - samsung,exynos5433-pd
+      - items:
+          - const: google,gs201-pd
+          - const: google,gs101-pd
 
   reg:
     maxItems: 1
