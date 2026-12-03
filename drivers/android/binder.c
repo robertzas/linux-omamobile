@@ -3368,6 +3368,27 @@ static void binder_transaction(struct binder_proc *proc,
 
 		security_cred_getsecid(proc->cred, &secid);
 		ret = security_secid_to_secctx(secid, &lsmctx);
+		if (ret == -EOPNOTSUPP) {
+			/*
+			 * No active LSM translates secids (this kernel runs
+			 * without SELinux), so the context the node asked for
+			 * cannot be produced. Omitting it is not enough: a
+			 * node published with FLAT_BINDER_FLAG_TXN_SECURITY_CTX
+			 * then gets a transaction that carries no context, and
+			 * libbinder's caller-side accessors abort, which is how
+			 * servicemanager died ("Did not get context from PID N").
+			 * Hand out a fixed label instead, so the transaction
+			 * looks the way libbinder expects. Nothing here enforces
+			 * labels, and the string is static: it must never be
+			 * freed by security_release_secctx(), which only frees
+			 * when an LSM that implements it is enabled.
+			 */
+			static char synthetic_secctx[] = "u:object_r:system:s0";
+
+			lsmctx.context = synthetic_secctx;
+			lsmctx.len = sizeof(synthetic_secctx);
+			ret = 0;
+		}
 		if (ret < 0) {
 			binder_txn_error("%d:%d failed to get security context\n",
 				thread->pid, proc->pid);
