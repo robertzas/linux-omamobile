@@ -1593,6 +1593,16 @@ static int samsung_sysmmu_device_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, data);
 
+	/*
+	 * Each VID is a PASID domain (set_dev_pasid). The core calls that only
+	 * for a device whose max_pasids, the smaller of this and its
+	 * pasid-num-bits, is nonzero; without it a PASID attach succeeds with
+	 * no VID programmed and the master's accesses on that VID bypass
+	 * translation.
+	 */
+	if (data->has_vcr)
+		data->iommu.max_pasids = MAX_VIDS;
+
 	err = iommu_device_register(&data->iommu, &samsung_sysmmu_ops, dev);
 	if (err) {
 		dev_err(dev, "failed to register iommu\n");
