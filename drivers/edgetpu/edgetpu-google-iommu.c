@@ -587,11 +587,9 @@ tpu_addr_t edgetpu_mmu_tpu_map_sgt(struct edgetpu_dev *etdev,
 		iommu_get_domain_for_dev(etdev->dev);
 	phys_addr_t paddr;
 	dma_addr_t iova, cur_iova;
-	size_t size;
+	size_t size, total;
 	int prot = mmu_flag_to_iommu_prot(mmu_flags, etdev->dev, dir);
-	struct scatterlist *sg;
 	int ret;
-	int i;
 
 	/*
 	 * We cannot map the SG to a single TPU VA if the table contains more
@@ -610,12 +608,32 @@ tpu_addr_t edgetpu_mmu_tpu_map_sgt(struct edgetpu_dev *etdev,
 		return iova;
 	etdev_dbg(etdev, "%s: ctx=%x iova=%pad size=%#x flags=%#x\n",
 		  __func__, context_id, &iova, sg_dma_len(sgt->sgl), mmu_flags);
+	/*
+	 * Take the physical pages from the default domain's translation of the
+	 * DMA range, not from the table's struct pages: a dma-buf importer's
+	 * table carries DMA addresses only (with CONFIG_DMABUF_DEBUG its page
+	 * links and lengths are cleared), so sg_page()/sg->length would map
+	 * nothing into the context's domain while still returning the IOVA.
+	 */
+	total = sg_dma_len(sgt->sgl);
 	cur_iova = iova;
-	for_each_sg(sgt->sgl, sg, sgt->orig_nents, i) {
-		/* ignore sg->offset */
-		paddr =  page_to_phys(sg_page(sg));
-		size = sg->length + sg->offset;
-		ret = iommu_map(domain, cur_iova, paddr, size, prot, GFP_KERNEL);
+	while (cur_iova < iova + total) {
+		paddr = iommu_iova_to_phys(default_domain, cur_iova);
+		if (!paddr) {
+			ret = -EFAULT;
+			etdev_err(etdev, "TPU map sgt: iova %pad not in the default domain",
+				  &cur_iova);
+			goto rollback;
+		}
+		size = PAGE_SIZE - offset_in_page(cur_iova);
+		while (cur_iova + size < iova + total &&
+		       iommu_iova_to_phys(default_domain, cur_iova + size) == paddr + size)
+			size += PAGE_SIZE;
+		if (cur_iova + size > iova + total)
+			size = iova + total - cur_iova;
+		ret = iommu_map(domain, ALIGN_DOWN(cur_iova, PAGE_SIZE),
+				ALIGN_DOWN(paddr, PAGE_SIZE),
+				PAGE_ALIGN(size + offset_in_page(cur_iova)), prot, GFP_KERNEL);
 		if (ret)
 			goto rollback;
 		cur_iova += size;
