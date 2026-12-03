@@ -5,6 +5,7 @@
  * Copyright (C) 2020 Google, Inc.
  */
 
+#include <linux/acpm_dvfs.h>
 #include <linux/device.h>
 #include <linux/io.h>
 #include <linux/mod_devicetable.h>
@@ -85,6 +86,7 @@ static int edgetpu_platform_probe(struct platform_device *pdev)
 	struct device *dev = &pdev->dev;
 	struct janeiro_platform_dev *jpdev;
 	struct edgetpu_mobile_platform_dev *etmdev;
+	int ret;
 
 	jpdev = devm_kzalloc(dev, sizeof(*jpdev), GFP_KERNEL);
 	if (!jpdev)
@@ -92,6 +94,17 @@ static int edgetpu_platform_probe(struct platform_device *pdev)
 
 	etmdev = &jpdev->mobile_dev;
 	etmdev->after_probe = janeiro_platform_after_probe;
+
+	/*
+	 * The PM create below asks ACPM for the TPU's initial power state, so
+	 * the handle must exist before the common probe runs.
+	 */
+	ret = edgetpu_acpm_init(dev);
+	if (ret) {
+		dev_err(dev, "failed to get the ACPM handle: %d\n", ret);
+		return ret;
+	}
+
 	return edgetpu_mobile_platform_probe(pdev, etmdev);
 }
 

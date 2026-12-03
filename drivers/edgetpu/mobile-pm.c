@@ -5,6 +5,7 @@
  * Copyright (C) 2021 Google, Inc.
  */
 
+#include <linux/acpm_dvfs.h>
 #include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/gsa/gsa_tpu.h>
