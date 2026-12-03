@@ -16,6 +16,13 @@
 
 struct janeiro_platform_dev {
 	struct edgetpu_mobile_platform_dev mobile_dev;
+	/* SYSREG_TPU, CMU_TPU and the TPU's S2MPU (BLK_TPU state, see .c) */
+	void __iomem *sysreg;
+	void __iomem *cmu;
+	void __iomem *s2mpu;
+	struct notifier_block pd_nb;
+	u32 *blk_saved;
+	bool blk_valid;
 };
 
 #endif /* __JANEIRO_PLATFORM_H__ */
