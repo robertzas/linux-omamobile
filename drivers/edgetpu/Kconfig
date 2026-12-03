@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-2.0
 menu "EdgeTPU devices"
 
 config EDGETPU_FRAMEWORK
@@ -13,7 +14,9 @@ config EDGETPU_FRAMEWORK
 config JANEIRO
 	tristate "Janeiro ML accelerator device driver"
 	depends on EDGETPU_FRAMEWORK
-	select PM
+	depends on SAMSUNG_IOMMU
+	depends on GOOGLE_GSA || !GOOGLE_GSA
+	depends on PM
 	help
 	  This driver supports the Janeiro device.  Say Y if you want to
 	  include this driver in the kernel.
