@@ -17,5 +17,8 @@ int acpm_dvfs_set_rate(struct acpm_handle *handle,
 unsigned long acpm_dvfs_get_rate(struct acpm_handle *handle,
 				 unsigned int acpm_chan_id,
 				 unsigned int clk_id);
+int acpm_dvfs_set_policy(struct acpm_handle *handle,
+			 unsigned int acpm_chan_id, unsigned int clk_id,
+			 unsigned long rate);
 
 #endif /* __EXYNOS_ACPM_DVFS_H__ */
