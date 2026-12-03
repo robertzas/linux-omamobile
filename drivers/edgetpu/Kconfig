@@ -16,6 +16,7 @@ config JANEIRO
 	depends on SAMSUNG_IOMMU
 	depends on GOOGLE_GSA || !GOOGLE_GSA
 	depends on PM
+	depends on EXYNOS_ACPM_PROTOCOL
 	help
 	  This driver supports the Janeiro device.  Say Y if you want to
 	  include this driver in the kernel.

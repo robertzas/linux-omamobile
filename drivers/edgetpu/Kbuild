@@ -16,7 +16,7 @@ edgetpu-objs	:= edgetpu-mailbox.o edgetpu-telemetry.o edgetpu-mapping.o edgetpu-
 mobile-objs	:= edgetpu-kci.o
 
 
-janeiro-y	:= janeiro-device.o janeiro-device-group.o janeiro-fs.o janeiro-core.o janeiro-platform.o janeiro-firmware.o janeiro-thermal.o janeiro-pm.o janeiro-usage-stats.o janeiro-iommu.o janeiro-wakelock.o janeiro-external.o $(mobile-objs) $(edgetpu-objs) edgetpu-vendor-stubs.o
+janeiro-y	:= janeiro-device.o janeiro-device-group.o janeiro-fs.o janeiro-core.o janeiro-platform.o janeiro-firmware.o janeiro-thermal.o janeiro-pm.o janeiro-usage-stats.o janeiro-iommu.o janeiro-wakelock.o janeiro-external.o $(mobile-objs) $(edgetpu-objs) edgetpu-vendor-stubs.o edgetpu-acpm.o
 
 CFLAGS_janeiro-fs.o := -DCONFIG_JANEIRO=1
 CFLAGS_janeiro-core.o := -DCONFIG_JANEIRO=1
