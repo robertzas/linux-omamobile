@@ -372,6 +372,18 @@
 	status = "okay";
 };
 
+&edgetpu {
+	status = "okay";
+};
+
+&pd_tpu {
+	status = "okay";
+};
+
+&sysmmu_tpu {
+	status = "okay";
+};
+
 /* Touchscreen: Synaptics S3908 on USI0 SPI */
 &usi0 {
 	samsung,mode = <USI_MODE_SPI>;
