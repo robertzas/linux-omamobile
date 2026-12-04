@@ -1361,8 +1361,8 @@ static int sysmmu_get_hw_info(struct sysmmu_drvdata *data)
 static int sysmmu_parse_tlb_property(struct device *dev,
 				     struct sysmmu_drvdata *drvdata)
 {
-	const char *default_props_name = "sysmmu,default_tlb";
-	const char *props_name = "sysmmu,tlb_property";
+	const char *default_props_name = "samsung,default-tlb";
+	const char *props_name = "samsung,tlb-property";
 	struct tlb_props *tlb_props = &drvdata->tlb_props;
 	struct tlb_config *cfg;
 	int i, cnt, ret;
@@ -1427,7 +1427,7 @@ static int __sysmmu_secure_irq_init(struct device *sysmmu,
 		return ret;
 	}
 
-	ret = of_property_read_u32(sysmmu->of_node, "sysmmu,secure_base",
+	ret = of_property_read_u32(sysmmu->of_node, "samsung,secure-base",
 				   &data->secure_base);
 	if (ret) {
 		dev_err(sysmmu, "failed to get secure base\n");
@@ -1450,10 +1450,10 @@ static int sysmmu_parse_dt(struct device *sysmmu, struct sysmmu_drvdata *data)
 	}
 
 	data->qos = qos;
-	data->no_s2pf = of_property_read_bool(sysmmu->of_node, "sysmmu,no-s2pf");
+	data->no_s2pf = of_property_read_bool(sysmmu->of_node, "samsung,no-s2pf");
 
 	/* Secure IRQ */
-	if (of_find_property(sysmmu->of_node, "sysmmu,secure-irq", NULL)) {
+	if (of_find_property(sysmmu->of_node, "samsung,secure-irq", NULL)) {
 		ret = __sysmmu_secure_irq_init(sysmmu, data);
 		if (ret) {
 			dev_err(sysmmu, "failed to init secure irq\n");
@@ -1462,10 +1462,10 @@ static int sysmmu_parse_dt(struct device *sysmmu, struct sysmmu_drvdata *data)
 	}
 
 	data->hide_page_fault = of_property_read_bool(sysmmu->of_node,
-						      "sysmmu,hide-page-fault");
+						      "samsung,hide-page-fault");
 	/* use async fault mode */
 	data->async_fault_mode = of_property_read_bool(sysmmu->of_node,
-						       "sysmmu,async-fault");
+						       "samsung,async-fault");
 
 	/*
 	 * Without panic-action a fault no client handles is logged and
