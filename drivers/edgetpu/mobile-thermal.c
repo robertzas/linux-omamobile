@@ -257,7 +257,7 @@ static int tpu_thermal_parse_dvfs_table(struct edgetpu_thermal *thermal)
 	int row_size, col_size, tbl_size, i;
 	int of_data_int_array[OF_DATA_NUM_MAX];
 
-	if (of_property_read_u32_array(thermal->dev->of_node, "tpu_dvfs_table_size",
+	if (of_property_read_u32_array(thermal->dev->of_node, "google,tpu-dvfs-table-size",
 				       of_data_int_array, 2))
 		goto error;
 
@@ -272,8 +272,8 @@ static int tpu_thermal_parse_dvfs_table(struct edgetpu_thermal *thermal)
 	if (tbl_size > OF_DATA_NUM_MAX)
 		goto error;
 
-	if (of_property_read_u32_array(thermal->dev->of_node, "tpu_dvfs_table", of_data_int_array,
-				       tbl_size))
+	if (of_property_read_u32_array(thermal->dev->of_node, "google,tpu-dvfs-table",
+				       of_data_int_array, tbl_size))
 		goto error;
 
 	thermal->tpu_num_states = row_size;

@@ -198,9 +198,9 @@ static int janeiro_parse_set_dt_property(struct edgetpu_mobile_platform_dev *etm
 		return ret;
 	}
 
-	ret = of_property_read_u32(dev->of_node, "edgetpu,shareability", &reg);
+	ret = of_property_read_u32(dev->of_node, "google,shareability", &reg);
 	if (ret)
-		return dev_err_probe(dev, ret, "no edgetpu,shareability\n");
+		return dev_err_probe(dev, ret, "no google,shareability\n");
 	jpdev->sysreg = devm_ioremap(dev, reg, PAGE_SIZE);
 	if (!jpdev->sysreg)
 		return -ENOMEM;
