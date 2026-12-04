@@ -85,9 +85,9 @@ static int edgetpu_platform_setup_fw_region(struct edgetpu_mobile_platform_dev *
 	}
 
 	/* Get GSA device from device tree */
-	np = of_parse_phandle(dev->of_node, "gsa-device", 0);
+	np = of_parse_phandle(dev->of_node, "google,gsa", 0);
 	if (!np) {
-		dev_warn(dev, "No gsa-device in device tree. Authentication not available");
+		dev_warn(dev, "No google,gsa in the device tree. Authentication not available");
 	} else {
 		gsa_pdev = of_find_device_by_node(np);
 		if (!gsa_pdev) {
