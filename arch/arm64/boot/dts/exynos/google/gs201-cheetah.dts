@@ -167,6 +167,25 @@
 		pinctrl-names = "default";
 	};
 
+	/*
+	 * The external 5 V boost that sources VBUS in host mode (stock:
+	 * max77759,ext-otg-only, its enable "bst-on" on MAX77759 GPIO5, line 0
+	 * here). It reaches the connector through a load switch the TCPC
+	 * drives (maxim,ext-boost-load-switch). The MAX77759's own reverse
+	 * boost is not used on this board. Disabled until the port is dual
+	 * role.
+	 */
+	vbus_ext_boost: regulator-vbus-ext-boost {
+		compatible = "regulator-fixed";
+		regulator-name = "vbus-ext-boost";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&max77759_gpio 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <5000>;
+		status = "disabled";
+	};
+
 	reserved-memory {
 		#address-cells = <2>;
 		#size-cells = <1>;
@@ -606,13 +625,13 @@
 		status = "disabled";
 
 		/*
-		 * Sink only for now: sourcing VBUS goes through an external
-		 * boost on this board (stock: max77759,ext-otg-only, switched
-		 * by MAX77759 GPIO5 "bst-on" and the TCPC's EXTBST_CTRL), which
-		 * has no driver yet, so there is no vbus-supply. MAX77759 GPIO6
-		 * is the VBUS input switch (stock in-switch-gpio): leave it.
-		 * Stock is dual role with try-sink and a 5 V / 900 mA source
-		 * PDO. Sink PDOs as on gs101 and stock; PD stays off.
+		 * Sink only here. Sourcing VBUS goes through an external boost
+		 * (vbus_ext_boost) and the TCPC's load switch; the bring-up
+		 * overlay that makes the port dual role (as stock: try-sink, a
+		 * 5 V / 900 mA source PDO) adds both. MAX77759 GPIO6 is the VBUS
+		 * input switch (stock in-switch-gpio): leave it. Sink PDOs as on
+		 * gs101 and stock. PD is on: a powered USB-C hub needs it to
+		 * swap the data role and make the phone the USB host.
 		 */
 		connector {
 			compatible = "usb-c-connector";
@@ -628,7 +647,6 @@
 						| PDO_FIXED_DUAL_ROLE))
 				     PDO_FIXED(9000, 2200, 0)
 				     PDO_PPS_APDO(5000, 11000, 3000)>;
-			pd-disable;
 			typec-power-opmode = "default";
 		};
 	};
@@ -702,7 +720,7 @@
 		/* for the charger cell */
 		monitored-battery = <&battery>;
 
-		gpio {
+		max77759_gpio: gpio {
 			compatible = "maxim,max77759-gpio";
 			gpio-controller;
 			#gpio-cells = <2>;
