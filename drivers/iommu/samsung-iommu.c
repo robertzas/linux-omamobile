@@ -85,6 +85,13 @@ static bool sysmmu_global_init_done;
 static struct device sync_dev;
 static struct kmem_cache *flpt_cache, *slpt_cache;
 
+/*
+ * An empty first-level table, shared by every SysMMU: a VID with no domain
+ * attached points at it, so the master's accesses on that VID fault instead
+ * of passing through untranslated (see __sysmmu_vid_table()).
+ */
+static sysmmu_pte_t *blocked_table;
+
 static inline u32 __sysmmu_get_tlb_num(struct sysmmu_drvdata *data)
 {
 	return MMU_CAPA1_NUM_TLB(readl_relaxed(data->sfrbase +
@@ -129,16 +136,6 @@ static inline void __sysmmu_tlb_invalidate(struct sysmmu_drvdata *data, unsigned
 	writel_relaxed(ALIGN_DOWN(start, SPAGE_SIZE), MMU_VM_REG(data, IDX_RANGE_INV_START, vid));
 	writel_relaxed(ALIGN_DOWN(end, SPAGE_SIZE), MMU_VM_REG(data, IDX_RANGE_INV_END, vid));
 	writel(0x1, MMU_VM_REG(data, IDX_RANGE_INV, vid));
-}
-
-static inline void __sysmmu_disable_vid(struct sysmmu_drvdata *data, unsigned int vid)
-{
-	u32 ctrl_val = readl_relaxed(MMU_VM_REG(data, IDX_CTRL_VM, vid));
-
-	ctrl_val &= ~CTRL_VID_ENABLE;
-	writel(ctrl_val, MMU_VM_REG(data, IDX_CTRL_VM, vid));
-	__sysmmu_tlb_invalidate_all(data, vid);
-	writel_relaxed(0, MMU_VM_REG(data, IDX_FLPT_BASE, vid));
 }
 
 static inline void __sysmmu_disable(struct sysmmu_drvdata *data)
@@ -199,11 +196,27 @@ static inline void __sysmmu_init_config(struct sysmmu_drvdata *data)
 	writel_relaxed(cfg, data->sfrbase + REG_MMU_CFG);
 }
 
+/*
+ * The table a VID translates through. With the VID disabled the SysMMU passes
+ * the master's accesses on it through untranslated, and a master that picks
+ * its VID itself (the SSMT in client-driven mode, as the Edge TPU's firmware
+ * does) would reach all of physical memory through any VID no client has. So
+ * on a SysMMU with VID control registers, VIDs 1 and up without a domain use
+ * the blocked table, and their accesses fault.
+ */
+static inline phys_addr_t __sysmmu_vid_table(struct sysmmu_drvdata *data, unsigned int vid)
+{
+	if (data->pgtable[vid] || !vid || !data->has_vcr)
+		return data->pgtable[vid];
+	return virt_to_phys(blocked_table);
+}
+
 static inline void __sysmmu_enable_vid(struct sysmmu_drvdata *data, unsigned int vid)
 {
 	u32 ctrl_val;
 
-	writel_relaxed(data->pgtable[vid] >> PT_BASE_SHIFT, MMU_VM_REG(data, IDX_FLPT_BASE, vid));
+	writel_relaxed(__sysmmu_vid_table(data, vid) >> PT_BASE_SHIFT,
+		       MMU_VM_REG(data, IDX_FLPT_BASE, vid));
 
 	__sysmmu_tlb_invalidate_all(data, vid);
 
@@ -226,7 +239,7 @@ static inline void __sysmmu_enable(struct sysmmu_drvdata *data)
 	__sysmmu_init_config(data);
 
 	for (vid = 0; vid < __max_vids(data); vid++)
-		if (data->pgtable[vid])
+		if (__sysmmu_vid_table(data, vid))
 			__sysmmu_enable_vid(data, vid);
 
 	writel(ctrl_val | CTRL_MMU_ENABLE, data->sfrbase + REG_MMU_CTRL);
@@ -1205,8 +1218,9 @@ static void samsung_sysmmu_remove_dev_pasid(struct device *dev, ioasid_t pasid,
 			drvdata->pgtable[vid] = 0;
 			drvdata->fault_domain[vid] = NULL;
 			drvdata->fault_dev[vid] = NULL;
+			/* Back to the blocked table, never to pass-through */
 			if (pm_runtime_active(drvdata->dev))
-				__sysmmu_disable_vid(drvdata, vid);
+				__sysmmu_enable_vid(drvdata, vid);
 		}
 		spin_unlock(&drvdata->lock);
 	}
@@ -1500,10 +1514,20 @@ static int samsung_sysmmu_init_global(void)
 	}
 
 	device_initialize(&sync_dev);
+
+	blocked_table = kmem_cache_alloc(flpt_cache, GFP_KERNEL | __GFP_ZERO);
+	if (!blocked_table) {
+		ret = -ENOMEM;
+		goto err_blocked_fail;
+	}
+	pgtable_flush(blocked_table, blocked_table + NUM_LV1ENTRIES);
+
 	sysmmu_global_init_done = true;
 
 	return 0;
 
+err_blocked_fail:
+	kmem_cache_destroy(slpt_cache);
 err_init_slpt_fail:
 	kmem_cache_destroy(flpt_cache);
 
