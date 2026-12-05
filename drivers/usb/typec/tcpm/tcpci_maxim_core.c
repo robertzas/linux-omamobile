@@ -22,6 +22,8 @@
 #define PD_ACTIVITY_TIMEOUT_MS				10000
 
 #define TCPC_VENDOR_ALERT				0x80
+#define TCPC_VENDOR_EXTBST_CTRL				0x92
+#define TCPC_VENDOR_EXTBST_CTRL_EXT_BST_EN		BIT(0)
 #define TCPC_VENDOR_USBSW_CTRL				0x93
 #define TCPC_VENDOR_USBSW_CTRL_ENABLE_USB_DATA		0x9
 #define TCPC_VENDOR_USBSW_CTRL_DISABLE_USB_DATA		0
@@ -222,6 +224,25 @@ static int get_vbus_regulator_handle(struct max_tcpci_chip *chip)
 	return 0;
 }
 
+/*
+ * Some boards source VBUS from an external boost behind a load switch that
+ * the TCPC drives through EXTBST_CTRL. The switch takes about 11 ms to
+ * close, which Google's driver waits for too.
+ */
+static int max_tcpci_set_ext_bst_lsw(struct max_tcpci_chip *chip, bool on)
+{
+	int ret;
+
+	ret = max_tcpci_write8(chip, TCPC_VENDOR_EXTBST_CTRL,
+			       on ? TCPC_VENDOR_EXTBST_CTRL_EXT_BST_EN : 0);
+	if (ret < 0)
+		return ret;
+	if (on)
+		usleep_range(11000, 12000);
+
+	return 0;
+}
+
 static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, bool source, bool sink)
 {
 	struct max_tcpci_chip *chip = tdata_to_max_tcpci(tdata);
@@ -242,11 +263,21 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 	}
 
 	if (source) {
-		if (!regulator_is_enabled(chip->vbus_reg))
+		if (!regulator_is_enabled(chip->vbus_reg)) {
 			ret = regulator_enable(chip->vbus_reg);
+			if (!ret && chip->ext_bst_lsw) {
+				ret = max_tcpci_set_ext_bst_lsw(chip, true);
+				if (ret < 0)
+					regulator_disable(chip->vbus_reg);
+			}
+		}
 	} else {
-		if (regulator_is_enabled(chip->vbus_reg))
+		if (regulator_is_enabled(chip->vbus_reg)) {
+			/* Off in reverse: the load switch, then the boost */
+			if (chip->ext_bst_lsw)
+				max_tcpci_set_ext_bst_lsw(chip, false);
 			ret = regulator_disable(chip->vbus_reg);
+		}
 	}
 
 	return ret < 0 ? ret : 1;
@@ -547,6 +578,16 @@ static int max_tcpci_probe(struct i2c_client *client)
 	if (ret < 0)
 		return dev_err_probe(&client->dev, ret,
 				     "Failed to read TCPC_POWER_STATUS\n");
+
+	/* Start with the load switch open, whatever the bootloader left */
+	chip->ext_bst_lsw = device_property_read_bool(&client->dev,
+						      "maxim,ext-boost-load-switch");
+	if (chip->ext_bst_lsw) {
+		ret = max_tcpci_set_ext_bst_lsw(chip, false);
+		if (ret < 0)
+			return dev_err_probe(&client->dev, ret,
+					     "Failed to open the VBUS load switch\n");
+	}
 
 	/* Chip level tcpci callbacks */
 	chip->data.set_vbus = max_tcpci_set_vbus;
