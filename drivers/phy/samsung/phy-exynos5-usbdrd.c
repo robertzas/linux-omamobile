@@ -2894,6 +2894,141 @@ static const struct exynos5_usbdrd_phy_tuning gs101_tunes_pipe3_preinit[] = {
 	PHY_TUNING_ENTRY_LAST
 };
 
+/*
+ * gs201 feeds the USBDP PHY a 19.2 MHz reference clock (gs101: 26 MHz). The
+ * PMA settings for it, in the order Google's gs201 driver writes them
+ * (phy-exynos-usbdp-gen2-v4.c: pma_default_sfr_update_19_2Mhz, _Gen1 and
+ * _Gen2, android-gs-pantah-6.1-android16): the 26 MHz table's settings with
+ * 19.2 MHz values, then the LC PLL and CDR dividers (Gen1) and the LFPS and
+ * Ux exit timers (Gen2).
+ */
+static const struct exynos5_usbdrd_phy_tuning gs201_tunes_pipe3_preinit[] = {
+	PHY_TUNING_ENTRY_PMA(0x0c8c, -1, 0xff),
+	PHY_TUNING_ENTRY_PMA(0x1c8c, -1, 0xff),
+	PHY_TUNING_ENTRY_PMA(0x0c9c, -1, 0x7d),
+	PHY_TUNING_ENTRY_PMA(0x1c9c, -1, 0x7d),
+	PHY_TUNING_ENTRY_PMA(0x0e7c, -1, 0x06),
+	PHY_TUNING_ENTRY_PMA(0x09e0, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x09e4, -1, 0x35),
+	PHY_TUNING_ENTRY_PMA(0x1e7c, -1, 0x06),
+	PHY_TUNING_ENTRY_PMA(0x19e0, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x19e4, -1, 0x35),
+	PHY_TUNING_ENTRY_PMA(0x08f0, -1, 0x30),
+	PHY_TUNING_ENTRY_PMA(0x18f0, -1, 0x30),
+	PHY_TUNING_ENTRY_PMA(0x0a08, -1, 0x0c),
+	PHY_TUNING_ENTRY_PMA(0x1a08, -1, 0x0c),
+	PHY_TUNING_ENTRY_PMA(0x0a0c, -1, 0x05),
+	PHY_TUNING_ENTRY_PMA(0x1a0c, -1, 0x05),
+	PHY_TUNING_ENTRY_PMA(0x00f8, -1, 0x1c),
+	PHY_TUNING_ENTRY_PMA(0x00fc, -1, 0x54),
+	PHY_TUNING_ENTRY_PMA(0x104c, -1, 0x05),
+	PHY_TUNING_ENTRY_PMA(0x204c, -1, 0x05),
+	PHY_TUNING_ENTRY_PMA(0x0ca8, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1ca8, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0cac, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x1cac, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x0cb8, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1cb8, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0cbc, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x1cbc, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x0320, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x0324, -1, 0x23),
+	PHY_TUNING_ENTRY_PMA(0x0858, -1, 0x63),
+	PHY_TUNING_ENTRY_PMA(0x1858, -1, 0x63),
+	PHY_TUNING_ENTRY_PMA(0x1058, -1, 0x63),
+	PHY_TUNING_ENTRY_PMA(0x2058, -1, 0x63),
+	PHY_TUNING_ENTRY_PMA(0x0bb4, -1, 0xa0),
+	PHY_TUNING_ENTRY_PMA(0x1bb4, -1, 0xa0),
+	PHY_TUNING_ENTRY_PMA(0x0a08, -1, 0x0c),
+	PHY_TUNING_ENTRY_PMA(0x1a08, -1, 0x0c),
+	PHY_TUNING_ENTRY_PMA(0x0dec, -1, 0x2b),
+	PHY_TUNING_ENTRY_PMA(0x1dec, -1, 0x2b),
+	PHY_TUNING_ENTRY_PMA(0x0934, -1, 0x7f),
+	PHY_TUNING_ENTRY_PMA(0x1934, -1, 0x7f),
+	PHY_TUNING_ENTRY_PMA(0x0948, -1, 0x32),
+	PHY_TUNING_ENTRY_PMA(0x1948, -1, 0x32),
+	PHY_TUNING_ENTRY_PMA(0x0df4, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1df4, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x091c, -1, 0x1d),
+	PHY_TUNING_ENTRY_PMA(0x191c, -1, 0x1d),
+	PHY_TUNING_ENTRY_PMA(0x0928, -1, 0x0c),
+	PHY_TUNING_ENTRY_PMA(0x1928, -1, 0x0c),
+	PHY_TUNING_ENTRY_PMA(0x0e0c, -1, 0x3c),
+	PHY_TUNING_ENTRY_PMA(0x1e0c, -1, 0x3c),
+	PHY_TUNING_ENTRY_PMA(0x0ebc, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x1ebc, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x0908, -1, 0x10),
+	PHY_TUNING_ENTRY_PMA(0x1908, -1, 0x10),
+	PHY_TUNING_ENTRY_PMA(0x009c, -1, 0x82),
+	PHY_TUNING_ENTRY_PMA(0x00a0, -1, 0x82),
+	PHY_TUNING_ENTRY_PMA(0x00a8, -1, 0x31),
+	PHY_TUNING_ENTRY_PMA(0x00b4, 0x40, 0x40),
+	PHY_TUNING_ENTRY_PMA(0x01d0, 0x80, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x00d0, -1, 0x10),
+	PHY_TUNING_ENTRY_PMA(0x00c8, -1, 0x27),
+	PHY_TUNING_ENTRY_PMA(0x00d4, 0x4f, 0x0b),
+	PHY_TUNING_ENTRY_PMA(0x0218, 0x20, 0x20),
+	PHY_TUNING_ENTRY_PMA(0x0224, 0x01, 0x01),
+	PHY_TUNING_ENTRY_PMA(0x00d8, 0x3f, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x00dc, 0xfc, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x00e4, 0x3f, 0x32),
+	PHY_TUNING_ENTRY_PMA(0x00e8, 0x7c, 0x14),
+	PHY_TUNING_ENTRY_PMA(0x0ad8, 0x01, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0adc, -1, 0x82),
+	PHY_TUNING_ENTRY_PMA(0x0ae0, 0x01, 0x01),
+	PHY_TUNING_ENTRY_PMA(0x0ae4, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x0e18, 0x01, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0e1c, -1, 0x82),
+	PHY_TUNING_ENTRY_PMA(0x0e20, 0x01, 0x01),
+	PHY_TUNING_ENTRY_PMA(0x0e24, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x1ad8, 0x01, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1adc, -1, 0x82),
+	PHY_TUNING_ENTRY_PMA(0x1ae0, 0x01, 0x01),
+	PHY_TUNING_ENTRY_PMA(0x1ae4, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x1e18, 0x01, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1e1c, -1, 0x82),
+	PHY_TUNING_ENTRY_PMA(0x1e20, 0x01, 0x01),
+	PHY_TUNING_ENTRY_PMA(0x1e24, -1, 0x04),
+	PHY_TUNING_ENTRY_PMA(0x0404, -1, 0xbb),
+	PHY_TUNING_ENTRY_PMA(0x04b0, 0x7f, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x04b4, 0x7f, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x04d0, 0x7f, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x04d4, 0x7f, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x04f0, -1, 0x0f),
+	PHY_TUNING_ENTRY_PMA(0x04f4, -1, 0x0f),
+	PHY_TUNING_ENTRY_PMA(0x0510, -1, 0x0f),
+	PHY_TUNING_ENTRY_PMA(0x0514, -1, 0x0f),
+	PHY_TUNING_ENTRY_PMA(0x05a8, -1, 0x2b),
+	PHY_TUNING_ENTRY_PMA(0x05ac, -1, 0x0f),
+	PHY_TUNING_ENTRY_PMA(0x05b0, -1, 0x1e),
+	PHY_TUNING_ENTRY_PMA(0x05bc, -1, 0x13),
+	PHY_TUNING_ENTRY_PMA(0x05c0, -1, 0x13),
+	PHY_TUNING_ENTRY_PMA(0x0c68, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0c6c, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x0c90, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x0ca8, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x0cac, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0cb0, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0cb4, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0cb8, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x0cbc, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0cc0, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x0cc4, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1c68, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1c6c, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x1c90, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x1ca8, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x1cac, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1cb0, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1cb4, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1cb8, -1, 0x03),
+	PHY_TUNING_ENTRY_PMA(0x1cbc, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1cc0, -1, 0x00),
+	PHY_TUNING_ENTRY_PMA(0x1cc4, -1, 0x00),
+
+	PHY_TUNING_ENTRY_LAST
+};
+
 static const struct exynos5_usbdrd_phy_tuning gs101_tunes_pipe3_init[] = {
 	/* init */
 	/* abnormal common pattern mask */
@@ -2970,6 +3105,13 @@ static const struct exynos5_usbdrd_phy_tuning *gs101_tunes[PTS_MAX] = {
 	[PTS_PIPE3_POSTLOCK] = gs101_tunes_pipe3_postlock,
 };
 
+static const struct exynos5_usbdrd_phy_tuning *gs201_tunes[PTS_MAX] = {
+	[PTS_UTMI_POSTINIT] = gs101_tunes_utmi_postinit,
+	[PTS_PIPE3_PREINIT] = gs201_tunes_pipe3_preinit,
+	[PTS_PIPE3_INIT] = gs101_tunes_pipe3_init,
+	[PTS_PIPE3_POSTLOCK] = gs101_tunes_pipe3_postlock,
+};
+
 static const char * const gs101_clk_names[] = {
 	"phy", "ctrl_aclk", "ctrl_pclk", "scl_pclk",
 };
@@ -2994,13 +3136,27 @@ static const struct exynos5_usbdrd_phy_drvdata gs101_usbd31rd_phy = {
 	.n_regulators			= ARRAY_SIZE(gs101_regulator_names),
 };
 
+static const struct exynos5_usbdrd_phy_drvdata gs201_usbd31rd_phy = {
+	.phy_cfg			= phy_cfg_gs101,
+	.phy_tunes			= gs201_tunes,
+	.phy_ops			= &gs101_usbdrd_phy_ops,
+	.pmu_offset_usbdrd0_phy		= GS101_PHY_CTRL_USB20,
+	.pmu_offset_usbdrd0_phy_ss	= GS101_PHY_CTRL_USBDP,
+	.clk_names			= gs101_clk_names,
+	.n_clks				= ARRAY_SIZE(gs101_clk_names),
+	.core_clk_names			= exynos5_core_clk_names,
+	.n_core_clks			= ARRAY_SIZE(exynos5_core_clk_names),
+	.regulator_names		= gs101_regulator_names,
+	.n_regulators			= ARRAY_SIZE(gs101_regulator_names),
+};
+
 static const struct of_device_id exynos5_usbdrd_phy_of_match[] = {
 	{
 		.compatible = "google,gs101-usb31drd-phy",
 		.data = &gs101_usbd31rd_phy
 	}, {
 		.compatible = "google,gs201-usb31drd-phy",
-		.data = &gs101_usbd31rd_phy
+		.data = &gs201_usbd31rd_phy
 	}, {
 		.compatible = "google,zuma-usb32drd-phy",
 		.data = &zuma_usb32drd_phy
