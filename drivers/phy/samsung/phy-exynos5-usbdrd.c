@@ -1899,6 +1899,8 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
 				       enum typec_orientation orientation)
 {
 	struct exynos5_usbdrd_phy *phy_drd = typec_switch_get_drvdata(sw);
+	struct phy_usb_instance *pipe3 = &phy_drd->phys[EXYNOS5_DRDPHY_PIPE3];
+	bool changed;
 	int ret;
 
 	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
@@ -1913,9 +1915,22 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
 				 "Type-C reported orientation %d, VBUS valid follows it from now on\n",
 				 orientation);
 
+		changed = orientation != phy_drd->orientation;
 		phy_drd->orientation = orientation;
 		phy_drd->orientation_known = true;
 		exynos850_usbdrd_set_vbus_valid(phy_drd);
+
+		/*
+		 * The PIPE3 PHY picks its lanes from the orientation at init
+		 * (exynos5_usbdrd_usbdp_g2_v4_pma_lane_mux_sel()), which can
+		 * come before the first orientation report or the next plug:
+		 * then SuperSpeed never detects the partner. Run its init
+		 * again for the new orientation.
+		 */
+		if (changed && orientation != TYPEC_ORIENTATION_NONE &&
+		    pipe3->phy && pipe3->phy->init_count &&
+		    pipe3->phy_cfg && pipe3->phy_cfg->phy_init)
+			pipe3->phy_cfg->phy_init(phy_drd);
 	}
 
 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
