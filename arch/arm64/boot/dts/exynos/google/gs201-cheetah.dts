@@ -172,8 +172,7 @@
 	 * max77759,ext-otg-only, its enable "bst-on" on MAX77759 GPIO5, line 0
 	 * here). It reaches the connector through a load switch the TCPC
 	 * drives (maxim,ext-boost-load-switch). The MAX77759's own reverse
-	 * boost is not used on this board. Disabled until the port is dual
-	 * role.
+	 * boost is not used on this board.
 	 */
 	vbus_ext_boost: regulator-vbus-ext-boost {
 		compatible = "regulator-fixed";
@@ -183,7 +182,6 @@
 		gpio = <&max77759_gpio 0 GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 		startup-delay-us = <5000>;
-		status = "disabled";
 	};
 
 	reserved-memory {
@@ -578,11 +576,35 @@
 };
 
 &usbdrd31_phy {
+	orientation-switch;
 	status = "okay";
+
+	port {
+		usbdrd31_phy_orien_switch: endpoint {
+			remote-endpoint = <&usbc0_orien_sw>;
+		};
+	};
 };
 
+/*
+ * Dual role through the Type-C port controller's role switch, and
+ * SuperSpeed through the USB 3 (PIPE3) PHY, whose lanes follow the
+ * orientation the port controller reports.
+ */
 &usb_dwc3 {
+	phys = <&usbdrd31_phy 0>, <&usbdrd31_phy 1>;
+	phy-names = "usb2-phy", "usb3-phy";
+	dr_mode = "otg";
+	maximum-speed = "super-speed-plus";
+	usb-role-switch;
+	role-switch-default-mode = "peripheral";
 	status = "okay";
+
+	port {
+		usbdrd31_dwc3_role_switch: endpoint {
+			remote-endpoint = <&usbc0_role_sw>;
+		};
+	};
 };
 
 &ufs_0 {
@@ -598,12 +620,10 @@
  * MAX77759 (charger, Type-C port controller, fuel gauge) on USI13. All of
  * its interrupt lines are on ALIVE gpa9, active low with pull-ups.
  *
- * The Type-C port controller stays disabled: the USB link is our only way
- * into the phone, and TCPM would take over VBUS and data role from the
- * forced-VBUS setup the USB PHY uses today. Its graph links to the USB PHY
- * (orientation, i.e. VBUS valid) and dwc3 (role switch) are added by the
- * bring-up overlays. The charger has no DT node of its own (it is an MFD
- * cell of pmic@66, which carries its monitored-battery); its probe turns
+ * The Type-C port controller reports the orientation to the USB PHY (lane
+ * choice and VBUS valid) and drives dwc3's data role. The charger has no
+ * DT node of its own (it is an MFD cell of pmic@66, which carries its
+ * monitored-battery); its probe turns
  * charging off until a "tcpm-source" power supply reports a source, unless
  * it is loaded with default_ilim_ua.
  */
@@ -622,32 +642,58 @@
 		interrupts-extended = <&gpa9 7 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&typec_int>;
 		pinctrl-names = "default";
-		status = "disabled";
+		vbus-supply = <&vbus_ext_boost>;
+		maxim,ext-boost-load-switch;
 
 		/*
-		 * Sink only here. Sourcing VBUS goes through an external boost
-		 * (vbus_ext_boost) and the TCPC's load switch; the bring-up
-		 * overlay that makes the port dual role (as stock: try-sink, a
-		 * 5 V / 900 mA source PDO) adds both. MAX77759 GPIO6 is the VBUS
-		 * input switch (stock in-switch-gpio): leave it. Sink PDOs as on
-		 * gs101 and stock. PD is on: a powered USB-C hub needs it to
+		 * Dual role as stock: try-sink, so a charger or a powered hub
+		 * keeps the phone a sink, and one 5 V / 900 mA source PDO for an
+		 * unpowered hub or a bus-powered device, sourced from the
+		 * external boost through the TCPC's load switch. MAX77759 GPIO6
+		 * is the VBUS input switch (stock in-switch-gpio): leave it. One
+		 * 5 V / 3 A sink PDO: higher voltages are not tested with this
+		 * charger driver yet. PD is on: a powered USB-C hub needs it to
 		 * swap the data role and make the phone the USB host.
 		 */
 		connector {
 			compatible = "usb-c-connector";
 			label = "USB-C";
 			data-role = "dual";
-			power-role = "sink";
+			power-role = "dual";
+			try-power-role = "sink";
 			self-powered;
+			source-pdos = <PDO_FIXED(5000, 900,
+						 (PDO_FIXED_DATA_SWAP
+						  | PDO_FIXED_USB_COMM
+						  | PDO_FIXED_DUAL_ROLE))>;
 			op-sink-microwatt = <2600000>;
 			sink-pdos = <PDO_FIXED(5000, 3000,
 					       (PDO_FIXED_DATA_SWAP
 						| PDO_FIXED_USB_COMM
 						| PDO_FIXED_HIGHER_CAP
-						| PDO_FIXED_DUAL_ROLE))
-				     PDO_FIXED(9000, 2200, 0)
-				     PDO_PPS_APDO(5000, 11000, 3000)>;
+						| PDO_FIXED_DUAL_ROLE))>;
 			typec-power-opmode = "default";
+
+			ports {
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+
+					usbc0_orien_sw: endpoint {
+						remote-endpoint = <&usbdrd31_phy_orien_switch>;
+					};
+				};
+
+				port@1 {
+					reg = <1>;
+
+					usbc0_role_sw: endpoint {
+						remote-endpoint = <&usbdrd31_dwc3_role_switch>;
+					};
+				};
+			};
 		};
 	};
 
