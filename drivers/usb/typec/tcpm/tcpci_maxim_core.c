@@ -9,6 +9,7 @@
 #include <linux/i2c.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
@@ -226,19 +227,39 @@ static int get_vbus_regulator_handle(struct max_tcpci_chip *chip)
 
 /*
  * Some boards source VBUS from an external boost behind a load switch that
- * the TCPC drives through EXTBST_CTRL. The switch takes about 11 ms to
- * close, which Google's driver waits for too.
+ * the TCPC drives through EXTBST_CTRL. Google's driver (gs101_otg_enable()
+ * in max77759_usecase.c) turns the boost on, waits 5 ms (the regulator's
+ * startup delay here), closes the switch, waits 11 ms for it to close and
+ * then 30 ms for VBUS to come up; it opens the switch before the boost
+ * goes off.
+ *
+ * Whether a toggle restart or a chip reset clears EXTBST_CTRL by itself
+ * is not known, so the driver does not depend on it: it records what it
+ * wrote, opens the switch itself on both (force), and closes it whenever
+ * VBUS is wanted and the record says open, whether or not the boost was
+ * already on.
  */
-static int max_tcpci_set_ext_bst_lsw(struct max_tcpci_chip *chip, bool on)
+static int max_tcpci_set_ext_bst_lsw(struct max_tcpci_chip *chip, bool on,
+				     bool force)
 {
 	int ret;
+
+	guard(mutex)(&chip->ext_bst_lock);
+
+	if (on && chip->ext_bst_shutdown)
+		return -ESHUTDOWN;
+	if (!force && chip->ext_bst_lsw_closed == on)
+		return 0;
 
 	ret = max_tcpci_write8(chip, TCPC_VENDOR_EXTBST_CTRL,
 			       on ? TCPC_VENDOR_EXTBST_CTRL_EXT_BST_EN : 0);
 	if (ret < 0)
 		return ret;
-	if (on)
-		usleep_range(11000, 12000);
+	chip->ext_bst_lsw_closed = on;
+	if (on) {
+		usleep_range(11000, 12000);	/* the switch closes */
+		msleep(30);			/* VBUS comes up */
+	}
 
 	return 0;
 }
@@ -263,21 +284,23 @@ static int max_tcpci_set_vbus(struct tcpci *tcpci, struct tcpci_data *tdata, boo
 	}
 
 	if (source) {
+		bool enabled_now = false;
+
 		if (!regulator_is_enabled(chip->vbus_reg)) {
 			ret = regulator_enable(chip->vbus_reg);
-			if (!ret && chip->ext_bst_lsw) {
-				ret = max_tcpci_set_ext_bst_lsw(chip, true);
-				if (ret < 0)
-					regulator_disable(chip->vbus_reg);
-			}
+			enabled_now = !ret;
+		}
+		if (!ret && chip->ext_bst_lsw) {
+			ret = max_tcpci_set_ext_bst_lsw(chip, true, false);
+			if (ret < 0 && enabled_now)
+				regulator_disable(chip->vbus_reg);
 		}
 	} else {
-		if (regulator_is_enabled(chip->vbus_reg)) {
-			/* Off in reverse: the load switch, then the boost */
-			if (chip->ext_bst_lsw)
-				max_tcpci_set_ext_bst_lsw(chip, false);
+		/* Off in reverse: the load switch, then the boost */
+		if (chip->ext_bst_lsw)
+			max_tcpci_set_ext_bst_lsw(chip, false, false);
+		if (regulator_is_enabled(chip->vbus_reg))
 			ret = regulator_disable(chip->vbus_reg);
-		}
 	}
 
 	return ret < 0 ? ret : 1;
@@ -292,9 +315,12 @@ static void process_power_status(struct max_tcpci_chip *chip)
 	if (ret < 0)
 		return;
 
-	if (pwr_status == 0xff)
+	if (pwr_status == 0xff) {
 		max_tcpci_init_regs(chip);
-	else if (pwr_status & TCPC_POWER_STATUS_SOURCING_VBUS)
+		/* A chip reset: put the load switch in a known (open) state */
+		if (chip->ext_bst_lsw)
+			max_tcpci_set_ext_bst_lsw(chip, false, true);
+	} else if (pwr_status & TCPC_POWER_STATUS_SOURCING_VBUS)
 		tcpm_sourcing_vbus(chip->port);
 	else
 		tcpm_vbus_change(chip->port);
@@ -499,6 +525,9 @@ static int max_tcpci_start_toggling(struct tcpci *tcpci, struct tcpci_data *tdat
 	struct max_tcpci_chip *chip = tdata_to_max_tcpci(tdata);
 
 	max_tcpci_init_regs(chip);
+	/* Unattached: no VBUS from us, whatever the chip kept */
+	if (chip->ext_bst_lsw)
+		max_tcpci_set_ext_bst_lsw(chip, false, true);
 
 	return 0;
 }
@@ -583,7 +612,10 @@ static int max_tcpci_probe(struct i2c_client *client)
 	chip->ext_bst_lsw = device_property_read_bool(&client->dev,
 						      "maxim,ext-boost-load-switch");
 	if (chip->ext_bst_lsw) {
-		ret = max_tcpci_set_ext_bst_lsw(chip, false);
+		ret = devm_mutex_init(&client->dev, &chip->ext_bst_lock);
+		if (ret)
+			return ret;
+		ret = max_tcpci_set_ext_bst_lsw(chip, false, true);
 		if (ret < 0)
 			return dev_err_probe(&client->dev, ret,
 					     "Failed to open the VBUS load switch\n");
@@ -630,6 +662,28 @@ static int max_tcpci_probe(struct i2c_client *client)
 		return dev_err_probe(chip->dev, ret, "Failed to init wakeup\n");
 
 	return 0;
+}
+
+/*
+ * The boost and the load switch are PMIC state that a reboot does not
+ * reset, so drop VBUS before it: open the switch, then turn the boost
+ * off, and keep the switch open if TCPM asks for VBUS again meanwhile.
+ * An emergency restart or a crash skips this; the next boot's regulator
+ * probe (enable GPIO low) and this driver's probe (switch open) end it.
+ */
+static void max_tcpci_shutdown(struct i2c_client *client)
+{
+	struct max_tcpci_chip *chip = i2c_get_clientdata(client);
+
+	if (!chip || !chip->ext_bst_lsw)
+		return;
+
+	scoped_guard(mutex, &chip->ext_bst_lock)
+		chip->ext_bst_shutdown = true;
+	max_tcpci_set_ext_bst_lsw(chip, false, true);
+	if (!IS_ERR_OR_NULL(chip->vbus_reg) &&
+	    regulator_is_enabled(chip->vbus_reg))
+		regulator_disable(chip->vbus_reg);
 }
 
 #ifdef CONFIG_PM_SLEEP
@@ -679,6 +733,7 @@ static struct i2c_driver max_tcpci_i2c_driver = {
 		.pm = &max_tcpci_pm_ops,
 	},
 	.probe = max_tcpci_probe,
+	.shutdown = max_tcpci_shutdown,
 	.id_table = max_tcpci_id,
 };
 module_i2c_driver(max_tcpci_i2c_driver);

@@ -488,6 +488,7 @@ struct exynos5_usbdrd_phy_drvdata {
 	u32 pmu_offset_usbdrd0_phy;
 	u32 pmu_offset_usbdrd0_phy_ss;
 	u32 pmu_offset_usbdrd1_phy;
+	bool pipe3_reinit_on_orientation;
 };
 
 /**
@@ -509,6 +510,7 @@ struct exynos5_usbdrd_phy_drvdata {
  * @sw: TypeC orientation switch handle
  * @orientation: TypeC connector orientation - normal or flipped
  * @orientation_known: TypeC has reported an orientation at least once
+ * @pipe3_ready: the PIPE3 PHY is initialised and not isolated (phy_mutex)
  * @vbus_node: entry in the list of PHYs whose VBUS valid follows TypeC
  */
 struct exynos5_usbdrd_phy {
@@ -534,6 +536,7 @@ struct exynos5_usbdrd_phy {
 	struct typec_switch_dev *sw;
 	enum typec_orientation orientation;
 	bool orientation_known;
+	bool pipe3_ready;
 	struct list_head vbus_node;
 };
 
@@ -1775,6 +1778,8 @@ static void exynos5_usbdrd_gs101_pipe3_init(struct exynos5_usbdrd_phy *phy_drd)
 
 	if (!exynos5_usbdrd_usbdp_g2_v4_pma_check_pll_lock(phy_drd))
 		exynos5_usbdrd_usbdp_g2_v4_pma_check_cdr_lock(phy_drd);
+
+	phy_drd->pipe3_ready = true;
 }
 
 static int exynos5_usbdrd_gs101_phy_init(struct phy *phy)
@@ -1814,7 +1819,11 @@ static int exynos5_usbdrd_gs101_phy_exit(struct phy *phy)
 			return ret;
 	}
 
-	exynos5_usbdrd_phy_isol(inst, true);
+	scoped_guard(mutex, &phy_drd->phy_mutex) {
+		if (inst->phy_cfg->id == EXYNOS5_DRDPHY_PIPE3)
+			phy_drd->pipe3_ready = false;
+		exynos5_usbdrd_phy_isol(inst, true);
+	}
 
 	if (inst->phy_cfg->id != EXYNOS5_DRDPHY_UTMI)
 		return 0;
@@ -1925,11 +1934,13 @@ static int exynos5_usbdrd_orien_sw_set(struct typec_switch_dev *sw,
 		 * (exynos5_usbdrd_usbdp_g2_v4_pma_lane_mux_sel()), which can
 		 * come before the first orientation report or the next plug:
 		 * then SuperSpeed never detects the partner. Run its init
-		 * again for the new orientation.
+		 * again for the new orientation, only while it is initialised
+		 * and not isolated (pipe3_ready, under phy_mutex). Tested on
+		 * gs201 only, so only there.
 		 */
-		if (changed && orientation != TYPEC_ORIENTATION_NONE &&
-		    pipe3->phy && pipe3->phy->init_count &&
-		    pipe3->phy_cfg && pipe3->phy_cfg->phy_init)
+		if (phy_drd->drv_data->pipe3_reinit_on_orientation &&
+		    changed && orientation != TYPEC_ORIENTATION_NONE &&
+		    phy_drd->pipe3_ready)
 			pipe3->phy_cfg->phy_init(phy_drd);
 	}
 
@@ -3154,6 +3165,7 @@ static const struct exynos5_usbdrd_phy_drvdata gs101_usbd31rd_phy = {
 static const struct exynos5_usbdrd_phy_drvdata gs201_usbd31rd_phy = {
 	.phy_cfg			= phy_cfg_gs101,
 	.phy_tunes			= gs201_tunes,
+	.pipe3_reinit_on_orientation	= true,
 	.phy_ops			= &gs101_usbdrd_phy_ops,
 	.pmu_offset_usbdrd0_phy		= GS101_PHY_CTRL_USB20,
 	.pmu_offset_usbdrd0_phy_ss	= GS101_PHY_CTRL_USBDP,
