@@ -529,8 +529,13 @@ static void inhibit_test_write_retry(struct kunit *test)
 	KUNIT_EXPECT_EQ(test, *mode, MAX77759_CHGR_MODE_BUCK_ON);
 }
 
-/* A fake battery power supply for stop_work() to read the capacity of */
+/*
+ * A fake battery power supply for stop_work() to read the capacity of, and
+ * to set the wake of (capacity_alert_max)
+ */
 static int fake_bat_capacity;
+static int fake_bat_alert_max;
+static int fake_bat_alert_writes;
 
 static int fake_bat_get(struct power_supply *psy,
 			enum power_supply_property psp,
@@ -542,8 +547,20 @@ static int fake_bat_get(struct power_supply *psy,
 	return 0;
 }
 
+static int fake_bat_set(struct power_supply *psy,
+			enum power_supply_property psp,
+			const union power_supply_propval *val)
+{
+	if (psp != POWER_SUPPLY_PROP_CAPACITY_ALERT_MAX)
+		return -EINVAL;
+	fake_bat_alert_max = val->intval;
+	fake_bat_alert_writes++;
+	return 0;
+}
+
 static const enum power_supply_property fake_bat_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY,
+	POWER_SUPPLY_PROP_CAPACITY_ALERT_MAX,
 };
 
 static const struct power_supply_desc fake_bat_desc = {
@@ -552,6 +569,7 @@ static const struct power_supply_desc fake_bat_desc = {
 	.properties = fake_bat_props,
 	.num_properties = ARRAY_SIZE(fake_bat_props),
 	.get_property = fake_bat_get,
+	.set_property = fake_bat_set,
 };
 
 /* stop_work() stops at the end threshold and resumes at the start one */
@@ -588,6 +606,60 @@ static void stop_test_work_capacity(struct kunit *test)
 	stop_work(chg);
 	KUNIT_EXPECT_FALSE(test, chg->stop_inhibit);
 	KUNIT_EXPECT_EQ(test, *mode, MAX77759_CHGR_MODE_CHG_BUCK_ON);
+}
+
+/*
+ * With an end threshold the battery is asked to wake the system at it, once
+ * per change; at 100, and on unbind, the request is taken back
+ */
+static void stop_test_wake_at_end(struct kunit *test)
+{
+	struct power_supply_config cfg = { };
+	struct power_supply *bat;
+	struct fake_chip *c;
+	struct max77759_charger *chg = fake_charger(test, &c);
+
+	bat = devm_power_supply_register(chg->dev, &fake_bat_desc, &cfg);
+	KUNIT_ASSERT_NOT_ERR_OR_NULL(test, bat);
+	chg->bat_psy = fake_bat_desc.name;
+	chg->guard_table = &guard_table_default;
+	chg->mode = MAX77759_CHGR_MODE_CHG_BUCK_ON;
+	fake_bat_alert_max = -1;
+	fake_bat_alert_writes = 0;
+
+	/* 100 / 0: nothing asked */
+	fake_bat_capacity = 50;
+	stop_work(chg);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_writes, 0);
+
+	chg->end_threshold = 80;
+	stop_work(chg);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_max, 80);
+	KUNIT_EXPECT_EQ(test, chg->wake_soc, 80);
+	/* again, and once stopped at the end: no new write */
+	stop_work(chg);
+	fake_bat_capacity = 80;
+	stop_work(chg);
+	KUNIT_EXPECT_TRUE(test, chg->stop_inhibit);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_writes, 1);
+
+	chg->end_threshold = 55;
+	stop_work(chg);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_max, 55);
+	chg->end_threshold = 100;
+	stop_work(chg);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_max, 0);
+	KUNIT_EXPECT_EQ(test, chg->wake_soc, 0);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_writes, 3);
+
+	/* the unbind action takes it back too */
+	chg->end_threshold = 90;
+	fake_bat_capacity = 85;
+	stop_work(chg);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_max, 90);
+	max77759_charger_clear_stop(chg);
+	KUNIT_EXPECT_EQ(test, fake_bat_alert_max, 0);
+	KUNIT_EXPECT_EQ(test, chg->wake_soc, 0);
 }
 
 /* Either inhibit puts the chip in buck-only mode; both must clear */
@@ -827,6 +899,7 @@ static struct kunit_case guard_test_cases[] = {
 	KUNIT_CASE(inhibit_test_set_mode),
 	KUNIT_CASE(inhibit_test_write_retry),
 	KUNIT_CASE(stop_test_work_capacity),
+	KUNIT_CASE(stop_test_wake_at_end),
 	KUNIT_CASE(inhibit_test_status),
 	KUNIT_CASE(inhibit_test_status_unplugged),
 	KUNIT_CASE(stop_test_start_readback),

@@ -176,6 +176,7 @@ struct max77759_charger {
 	/* Charge thresholds, in percent, run by the guard work */
 	int end_threshold;
 	int start_threshold;
+	int wake_soc;		/* the battery's capacity_alert_max we set, 0: none */
 	bool apply_failed;	/* the chip did not hold the guard's limits */
 
 	/* Temperature guard */
@@ -991,10 +992,14 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *data)
 
 	/*
 	 * A guard waiting for its first reading takes it as soon as the
-	 * battery has one, rather than at its next retry.
+	 * battery has one, rather than at its next retry; with a charge limit
+	 * set, every change of the battery (each percent, and the wake at the
+	 * end threshold, see stop_set_wake()) is checked at once.
 	 */
-	if (evt == PSY_EVENT_PROP_CHANGED && READ_ONCE(chg->guard_no_reading) &&
-	    !strcmp(psy->desc->name, guard_psy))
+	if (evt == PSY_EVENT_PROP_CHANGED &&
+	    (READ_ONCE(chg->guard_no_reading) ||
+	     READ_ONCE(chg->end_threshold) < 100) &&
+	    !strcmp(psy->desc->name, chg->bat_psy ?: guard_psy))
 		mod_delayed_work(system_wq, &chg->guard_work, 0);
 
 	if (!strnstr(psy->desc->name, psy_name, strlen(psy_name)) ||
@@ -1234,6 +1239,32 @@ static int stop_read_soc(struct max77759_charger *chg, int *soc)
 }
 
 /*
+ * The guard work, and the thresholds with it, does not run while the system
+ * sleeps, and on our boards a cable plugged in during s2idle wakes nothing.
+ * So ask the battery to wake the system when its capacity rises to the end
+ * threshold (capacity_alert_max), and stop_work() runs on that wake: through
+ * psy_changed() and max77759_charger_resume(). At 100 the request is taken
+ * back. Written only on a change, and a battery without the property just
+ * doesn't wake.
+ */
+static void stop_set_wake(struct max77759_charger *chg, int end)
+{
+	union power_supply_propval val = { .intval = end < 100 ? end : 0 };
+	struct power_supply *psy;
+
+	if (val.intval == chg->wake_soc)
+		return;
+	psy = power_supply_get_by_name(chg->bat_psy ?: guard_psy);
+	if (!psy)
+		return;
+	if (!power_supply_set_property(psy,
+				       POWER_SUPPLY_PROP_CAPACITY_ALERT_MAX,
+				       &val))
+		chg->wake_soc = val.intval;
+	power_supply_put(psy);
+}
+
+/*
  * The charge thresholds. At 100 / 0 this reads nothing and writes
  * nothing.
  */
@@ -1259,6 +1290,7 @@ static void stop_work(struct max77759_charger *chg)
 	else if (stopped != chg->stop_inhibit)
 		dev_info(chg->dev, "charge resumed: no limit\n");
 	charger_set_inhibit(chg, &chg->stop_inhibit, stopped);
+	stop_set_wake(chg, end);
 }
 
 static void guard_work_item(struct work_struct *work)
@@ -1358,6 +1390,7 @@ static void max77759_charger_clear_stop(void *data)
 	struct max77759_charger *chg = data;
 
 	charger_set_inhibit(chg, &chg->stop_inhibit, false);
+	stop_set_wake(chg, 100);
 }
 
 static int max77759_charger_probe(struct platform_device *pdev)
@@ -1481,6 +1514,24 @@ static int max77759_charger_probe(struct platform_device *pdev)
 	return 0;
 }
 
+/*
+ * The guard work's timer does not run in s2idle, so after a sleep the next
+ * check could be a whole guard period of awake time away, longer than a
+ * phone stays up after a dark wake. With a charge limit set, check now: the
+ * battery woke us at the end threshold, or the charge went on while asleep.
+ */
+static int max77759_charger_resume(struct device *dev)
+{
+	struct max77759_charger *chg = dev_get_drvdata(dev);
+
+	if (READ_ONCE(chg->end_threshold) < 100)
+		mod_delayed_work(system_wq, &chg->guard_work, 0);
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(max77759_charger_pm_ops, NULL,
+				max77759_charger_resume);
+
 static const struct platform_device_id max77759_charger_id[] = {
 	{ .name = "max77759-charger" },
 	{ }
@@ -1491,6 +1542,7 @@ static struct platform_driver max77759_charger_driver = {
 	.driver = {
 		.name = "max77759-charger",
 		.probe_type = PROBE_PREFER_ASYNCHRONOUS,
+		.pm = pm_sleep_ptr(&max77759_charger_pm_ops),
 	},
 	.probe = max77759_charger_probe,
 	.id_table = max77759_charger_id,

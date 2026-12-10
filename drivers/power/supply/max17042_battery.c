@@ -154,6 +154,7 @@ struct max17042_chip {
 	int    vmax;	/* in millivolts */
 	int    temp_min;	/* in tenths of degree Celsius */
 	int    temp_max;	/* in tenths of degree Celsius */
+	int    soc_alert_max;	/* wake from suspend at this SOC, 0: off */
 };
 
 static enum power_supply_property max17042_battery_props[] = {
@@ -176,6 +177,7 @@ static enum power_supply_property max17042_battery_props[] = {
 	POWER_SUPPLY_PROP_TEMP,
 	POWER_SUPPLY_PROP_TEMP_ALERT_MIN,
 	POWER_SUPPLY_PROP_TEMP_ALERT_MAX,
+	POWER_SUPPLY_PROP_CAPACITY_ALERT_MAX,
 	POWER_SUPPLY_PROP_TEMP_MIN,
 	POWER_SUPPLY_PROP_TEMP_MAX,
 	POWER_SUPPLY_PROP_HEALTH,
@@ -490,6 +492,9 @@ static int max17042_get_property(struct power_supply *psy,
 		/* MSB is Alert Maximum. In deci-centigrade */
 		val->intval = sign_extend32(data >> 8, 7) * 10;
 		break;
+	case POWER_SUPPLY_PROP_CAPACITY_ALERT_MAX:
+		val->intval = READ_ONCE(chip->soc_alert_max);
+		break;
 	case POWER_SUPPLY_PROP_TEMP_MIN:
 		val->intval = chip->temp_min;
 		break;
@@ -607,6 +612,12 @@ static int max17042_set_property(struct power_supply *psy,
 		data = (data & 0xff) + (temp << 8);
 		ret = regmap_write(map, MAX17042_TALRT_Th, data);
 		break;
+	case POWER_SUPPLY_PROP_CAPACITY_ALERT_MAX:
+		/* Programmed at suspend, see max17042_suspend_soc_alerts() */
+		if (val->intval < 0 || val->intval > 100)
+			return -EINVAL;
+		WRITE_ONCE(chip->soc_alert_max, val->intval);
+		break;
 	default:
 		ret = -EINVAL;
 	}
@@ -622,6 +633,7 @@ static int max17042_property_is_writeable(struct power_supply *psy,
 	switch (psp) {
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MIN:
 	case POWER_SUPPLY_PROP_TEMP_ALERT_MAX:
+	case POWER_SUPPLY_PROP_CAPACITY_ALERT_MAX:
 		ret = 1;
 		break;
 	default:
@@ -1187,7 +1199,22 @@ static void max17042_set_soc_threshold(struct max17042_chip *chip, u16 off)
 	regmap_write(map, MAX17042_SALRT_Th, soc_tr);
 }
 
-static void max17042_set_critical_soc_threshold(struct max17042_chip *chip)
+/*
+ * SALRT_Th with the critical alert below and, if @alert_max is set and the
+ * SOC is still under it, an alert at @alert_max above. An SOC already at or
+ * over the upper threshold would hold ALRT asserted, which wakes a
+ * suspended system again at once, so then the upper alert stays off.
+ */
+static u16 max17042_soc_alert_th(unsigned int soc, int alert_max)
+{
+	u16 min = soc >= MAX17042_CRITICAL_SOC ? MAX17042_CRITICAL_SOC : 0;
+	u16 max = alert_max > 0 && soc < alert_max ? alert_max : 0xff;
+
+	return max << 8 | min;
+}
+
+static void max17042_set_critical_soc_threshold(struct max17042_chip *chip,
+						int alert_max)
 {
 	struct regmap *map = chip->regmap;
 	u32 soc;
@@ -1198,8 +1225,7 @@ static void max17042_set_critical_soc_threshold(struct max17042_chip *chip)
 		regmap_read(map, MAX17042_VFSOC, &soc);
 
 	regmap_write(map, MAX17042_SALRT_Th,
-		     ((soc >> 8) >= MAX17042_CRITICAL_SOC) ?
-		     0xff00 + MAX17042_CRITICAL_SOC : 0xff00);
+		     max17042_soc_alert_th(soc >> 8, alert_max));
 }
 
 /*
@@ -1218,13 +1244,21 @@ static void max17042_enable_soc_alerts(struct max17042_chip *chip)
 		regmap_update_bits(chip->regmap, MAX17055_Config2,
 				   CFG2_DSOCI_BIT_ENBL,
 				   CFG2_DSOCI_BIT_ENBL);
-		max17042_set_critical_soc_threshold(chip);
+		max17042_set_critical_soc_threshold(chip, 0);
 		return;
 	}
 
 	max17042_set_soc_threshold(chip, 1);
 }
 
+/*
+ * In suspend dSOCi is off, so the system is not woken on every percent, but
+ * a consumer can ask through capacity_alert_max to be woken when the SOC
+ * rises to a level: a charger driver that stops at a charge limit, whose
+ * own work does not run while the system sleeps. The SOC rises only on a
+ * charger, so a discharging battery is not woken by it. The chips without
+ * dSOCi keep their 1 % window in suspend and wake on every step anyway.
+ */
 static void max17042_suspend_soc_alerts(struct max17042_chip *chip)
 {
 	if (!max17042_has_dsoci(chip))
@@ -1232,7 +1266,8 @@ static void max17042_suspend_soc_alerts(struct max17042_chip *chip)
 
 	regmap_update_bits(chip->regmap, MAX17055_Config2,
 			   CFG2_DSOCI_BIT_ENBL, 0);
-	max17042_set_critical_soc_threshold(chip);
+	max17042_set_critical_soc_threshold(chip,
+					    READ_ONCE(chip->soc_alert_max));
 }
 
 static irqreturn_t max17042_thread_handler(int id, void *dev)
