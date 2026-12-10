@@ -78,9 +78,6 @@ struct mobile_image_header {
 /* Value of Magic field above: 'TPUF' as a 32-bit LE int */
 #define EDGETPU_MOBILE_FW_MAGIC	0x46555054
 
-/* The adopt_running_fw module parameter, also read by the platform probe. */
-extern bool edgetpu_adopt_running_fw;
-
 int edgetpu_mobile_firmware_create(struct edgetpu_dev *etdev);
 void edgetpu_mobile_firmware_destroy(struct edgetpu_dev *etdev);
 
@@ -90,9 +87,5 @@ void edgetpu_mobile_firmware_destroy(struct edgetpu_dev *etdev);
  * or a call into GSA.
  */
 int edgetpu_mobile_firmware_reset_cpu(struct edgetpu_dev *etdev, bool assert_reset);
-
-struct seq_file;
-void edgetpu_mobile_image_config_show(struct edgetpu_dev *etdev,
-				      struct seq_file *s);
 
 #endif /* __MOBILE_FIRMWARE_H__ */

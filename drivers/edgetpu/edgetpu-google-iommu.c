@@ -102,10 +102,6 @@ get_domain_by_context_id(struct edgetpu_dev *etdev,
 	/* Fall back to default domain. */
 	if (!domain)
 		domain = iommu_get_domain_for_dev(dev);
-	/* Bring-up: which domain a mapping is programmed into (U550). */
-	etdev_info(etdev,
-		   "domain lookup: ctx %#x pasid %u domain %px default %px\n",
-		   ctx_id, pasid, domain, iommu_get_domain_for_dev(dev));
 	return domain;
 }
 
@@ -126,7 +122,12 @@ static int edgetpu_register_iommu_device_fault_handler(struct edgetpu_dev *etdev
 {
 	struct iommu_domain *domain = iommu_get_domain_for_dev(etdev->dev);
 
-	if (!domain)
+	/*
+	 * A DMA-API default domain carries the DMA cookie, and the IOMMU core
+	 * takes a fault handler only on a domain without one; the IOMMU driver
+	 * still reports such faults itself.
+	 */
+	if (!domain || domain->cookie_type != IOMMU_COOKIE_NONE)
 		return 0;
 	iommu_set_fault_handler(domain, edgetpu_iommu_dev_fault_handler, etdev);
 	return 0;
@@ -136,8 +137,12 @@ static int edgetpu_unregister_iommu_device_fault_handler(struct edgetpu_dev *etd
 {
 	struct iommu_domain *domain = iommu_get_domain_for_dev(etdev->dev);
 
-	if (domain)
-		iommu_set_fault_handler(domain, NULL, NULL);
+	if (domain && domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&
+	    domain->handler == edgetpu_iommu_dev_fault_handler) {
+		domain->handler = NULL;
+		domain->handler_token = NULL;
+		domain->cookie_type = IOMMU_COOKIE_NONE;
+	}
 	return 0;
 }
 
@@ -171,7 +176,17 @@ static void edgetpu_init_etdomain(struct edgetpu_iommu_domain *etdomain,
 	etdomain->iommu_domain = domain;
 	etdomain->pasid = IOMMU_PASID_INVALID;
 	etdomain->token = token;
-	iommu_set_fault_handler(domain, edgetpu_iommu_fault_handler, etdomain);
+	/*
+	 * Domains come from a pool and are reused: one that already carries
+	 * this handler only needs its token pointed at the new etdomain
+	 * (iommu_set_fault_handler() refuses a domain whose cookie is set).
+	 */
+	if (domain->cookie_type == IOMMU_COOKIE_FAULT_HANDLER &&
+	    domain->handler == edgetpu_iommu_fault_handler)
+		domain->handler_token = etdomain;
+	else
+		iommu_set_fault_handler(domain, edgetpu_iommu_fault_handler,
+					etdomain);
 }
 
 /*
@@ -369,12 +384,6 @@ int edgetpu_mmu_map(struct edgetpu_dev *etdev, struct edgetpu_mapping *map,
 		return -ENOSPC;
 	map->sgt.nents = ret;
 	iova = sg_dma_address(map->sgt.sgl);
-	etdev_info(etdev,
-		   "mmu_map: ctx %#x host %#llx iova %#llx size %zu nents %u orig %u flags %#x dir %d domain %px default %px mirror %d\n",
-		   context_id, (unsigned long long)map->host_address,
-		   (unsigned long long)iova, params.size, map->sgt.nents,
-		   map->sgt.orig_nents, map->flags, map->dir, params.domain,
-		   default_domain, params.domain != default_domain);
 
 	/*
 	 * All mappings get added to the default domain by the call to
@@ -735,7 +744,6 @@ int edgetpu_mmu_attach_domain(struct edgetpu_dev *etdev,
 
 	etiommu->domains[pasid] = domain;
 	etdomain->pasid = pasid;
-	etdev_info(etdev, "attach domain: pasid %d domain %px\n", pasid, domain);
 	return 0;
 }
 

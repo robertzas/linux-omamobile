@@ -272,8 +272,8 @@ int edgetpu_mmap(struct edgetpu_client *client, struct vm_area_struct *vma)
 		return -EINVAL;
 	}
 
-	etdev_info(client->etdev, "%s: mmap pgoff = %#lX len = %#lx\n",
-		   __func__, vma->vm_pgoff, vma->vm_end - vma->vm_start);
+	etdev_dbg(client->etdev, "%s: mmap pgoff = %#lX\n", __func__,
+		  vma->vm_pgoff);
 
 	flag = mmap_vma_flag(vma->vm_pgoff);
 	type = VMA_TYPE(flag);
@@ -637,8 +637,9 @@ int edgetpu_register_irq(struct edgetpu_dev *etdev, int irq)
 {
 	int ret;
 
-	ret = devm_request_irq(etdev->dev, irq, edgetpu_chip_irq_handler,
-			       IRQF_ONESHOT, etdev->dev_name, etdev);
+	/* A hard IRQ handler with no thread: IRQF_ONESHOT has no meaning here. */
+	ret = devm_request_irq(etdev->dev, irq, edgetpu_chip_irq_handler, 0,
+			       etdev->dev_name, etdev);
 	if (ret)
 		dev_err(etdev->dev, "%s: failed to request irq %d: %d\n",
 			etdev->dev_name, irq, ret);

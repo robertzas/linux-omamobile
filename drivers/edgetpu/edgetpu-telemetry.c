@@ -151,17 +151,13 @@ static void edgetpu_fw_log(struct edgetpu_telemetry *log)
 		copy_with_wrap(header, buffer, entry.length, queue_size, start);
 		buffer[entry.length] = 0;
 
-		/*
-		 * Bring-up: take every level. The kernel has no dynamic debug,
-		 * so etdev_dbg below is a no-op and the firmware's debug and
-		 * verbose entries - where a refused command explains itself -
-		 * are lost.
-		 */
+		if (entry.code > EDGETPU_FW_DMESG_LOG_LEVEL)
+			continue;
 
 		switch (entry.code) {
 		case EDGETPU_FW_LOG_LEVEL_VERBOSE:
 		case EDGETPU_FW_LOG_LEVEL_DEBUG:
-			etdev_info_ratelimited(etdev, "%s", buffer);
+			etdev_dbg_ratelimited(etdev, "%s", buffer);
 			break;
 		case EDGETPU_FW_LOG_LEVEL_WARN:
 			etdev_warn_ratelimited(etdev, "%s", buffer);

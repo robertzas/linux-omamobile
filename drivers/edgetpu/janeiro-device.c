@@ -32,9 +32,6 @@ static irqreturn_t janeiro_mailbox_handle_irq(struct edgetpu_dev *etdev,
 		return IRQ_NONE;
 	read_lock(&mgr->mailboxes_lock);
 	mailbox = mgr->mailboxes[i];
-	etdev_info(etdev, "irq %d idx %u mailbox %px status %u\n", irq, i,
-		   mailbox, mailbox ?
-		   EDGETPU_MAILBOX_RESP_QUEUE_READ(mailbox, doorbell_status) : 0);
 	if (!mailbox)
 		goto out;
 	if (!EDGETPU_MAILBOX_RESP_QUEUE_READ(mailbox, doorbell_status))

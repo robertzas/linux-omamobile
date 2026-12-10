@@ -6,7 +6,6 @@
  */
 
 #include <linux/device.h>
-#include <linux/module.h>
 #include <linux/vmalloc.h>
 #include <linux/dma-mapping.h>
 #include <linux/firmware.h>
@@ -33,22 +32,6 @@
 	((base) + SSMT_NS_READ_STREAM_VID_OFFSET(n))
 #define SSMT_NS_WRITE_STREAM_VID_REG(base, n)                                  \
 	((base) + SSMT_NS_WRITE_STREAM_VID_OFFSET(n))
-
-/*
- * Development test (TPU-PLAN L1b): the bootloader may leave the TPU firmware
- * loaded and running. mobile_firmware_gsa_authenticate() unloads any image
- * above INACTIVE before loading its own, and mobile_firmware_prepare_run()
- * resets the core; both destroy whatever setup the bootloader made. With
- * adopt_running_fw=1 the driver keeps a RUNNING image and skips the reset, so
- * the pre-Linux setup state can survive into Linux.
- */
-static bool mobile_fw_adopted;
-/* Shared with the probe: with this set, the probe leaves the bootloader's TPU
- * power state alone so the first client can adopt a RUNNING image. */
-bool edgetpu_adopt_running_fw;
-module_param_named(adopt_running_fw, edgetpu_adopt_running_fw, bool, 0444);
-MODULE_PARM_DESC(adopt_running_fw,
-		 "Keep a firmware image the bootloader already started instead of unloading and reloading it (development test)");
 
 static struct mobile_image_config *mobile_firmware_get_image_config(struct edgetpu_dev *etdev)
 {
@@ -264,14 +247,6 @@ static int mobile_firmware_gsa_authenticate(struct edgetpu_mobile_platform_dev *
 	etdev_dbg(etdev, "GSA Reports TPU state: %d\n", tpu_state);
 
 	if (tpu_state > GSA_TPU_STATE_INACTIVE) {
-		if (edgetpu_adopt_running_fw && tpu_state == GSA_TPU_STATE_RUNNING) {
-			etdev_info(etdev,
-				   "adopting the running firmware (state %d); not unloading or reloading it\n",
-				   tpu_state);
-			mobile_fw_adopted = true;
-			return 0;
-		}
-		mobile_fw_adopted = false;
 		ret = gsa_unload_tpu_fw_image(etmdev->gsa_dev);
 		if (ret) {
 			etdev_warn(etdev, "GSA release failed: %d\n", ret);
@@ -347,12 +322,6 @@ static int mobile_firmware_prepare_run(struct edgetpu_firmware *et_fw,
 {
 	struct edgetpu_dev *etdev = et_fw->etdev;
 
-	if (mobile_fw_adopted) {
-		etdev_info(etdev,
-			   "adopted firmware: skipping the KCI reset, SSMT setup and CPU reset\n");
-		return 0;
-	}
-
 	/* Reset KCI mailbox before starting f/w, don't process anything old.*/
 	edgetpu_mailbox_reset(etdev->kci->mailbox);
 
@@ -364,8 +333,6 @@ static int mobile_firmware_prepare_run(struct edgetpu_firmware *et_fw,
 static int mobile_firmware_restart(struct edgetpu_firmware *et_fw, bool force_reset)
 {
 	struct edgetpu_dev *etdev = et_fw->etdev;
-
-	mobile_fw_adopted = false;
 
 	/*
 	 * We are in a bad state, reset the CPU and hope the device recovers.
@@ -542,50 +509,6 @@ int edgetpu_mobile_firmware_reset_cpu(struct edgetpu_dev *etdev, bool assert_res
 		return ret;
 
 	return 0;
-}
-
-#include <linux/seq_file.h>
-
-/*
- * Read-only dump of the image config the driver parsed from the firmware
- * header. The GSA maps these regions; the AP maps the non-secure ones. It is
- * what the firmware's global scratch must match, so a shifted parse would
- * fail the setup after the gate opens.
- */
-void edgetpu_mobile_image_config_show(struct edgetpu_dev *etdev,
-				      struct seq_file *s)
-{
-	struct mobile_image_config *cfg;
-	int i;
-
-	if (!etdev->firmware) {
-		seq_puts(s, "no firmware object\n");
-		return;
-	}
-	cfg = mobile_firmware_get_image_config(etdev);
-	if (!cfg) {
-		seq_puts(s, "no image config: the firmware is not loaded\n");
-		return;
-	}
-	seq_printf(s, "version=%u privilege=%u mappings=%u ns_mappings=%u\n",
-		   cfg->config_version, cfg->privilege_level,
-		   cfg->num_iommu_mapping, cfg->num_ns_iommu_mappings);
-	seq_printf(s, "carveout=%#x firmware=%#x size=%#x\n",
-		   cfg->carveout_base, cfg->firmware_base, cfg->firmware_size);
-	seq_printf(s, "remap=%#x..%#x\n",
-		   cfg->remapped_region_start, cfg->remapped_region_end);
-	for (i = 0; i < cfg->num_iommu_mapping && i < MAX_IOMMU_MAPPINGS; i++)
-		seq_printf(s, "map[%d] virt=%#x phys=%#x size=%#zx\n", i,
-			   cfg->mappings[i].virt_address,
-			   cfg->mappings[i].image_config_value & ~0xfffU,
-			   (size_t)CONFIG_TO_SIZE(
-				   cfg->mappings[i].image_config_value));
-	for (i = 0; i < cfg->num_ns_iommu_mappings &&
-		    i < MAX_NS_IOMMU_MAPPINGS; i++)
-		seq_printf(s, "ns[%d] cfg=%#x addr=%#x size=%#x\n", i,
-			   cfg->ns_iommu_mappings[i],
-			   cfg->ns_iommu_mappings[i] & ~0xfffU,
-			   CONFIG_TO_MBSIZE(cfg->ns_iommu_mappings[i]));
 }
 
 static const struct edgetpu_firmware_chip_data mobile_firmware_chip_data = {

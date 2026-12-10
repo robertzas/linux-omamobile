@@ -584,18 +584,6 @@ struct edgetpu_ext_mailbox_ioctl {
 #define EDGETPU_GET_FATAL_ERRORS \
 	_IOR(EDGETPU_IOCTL_BASE, 32, __u32)
 
-/*
- * Development only: send one raw KCI command with a small coherent buffer as
- * its DMA descriptor, so bring-up can reach the KCI codes the command set does
- * not implement (the enum skips 6). Write a __u32 code.
- */
-#define EDGETPU_IOCTL_KCI_SEND \
-	_IOW(EDGETPU_IOCTL_BASE, 33, __u32)
-
-/* code | variant << 8, with a scratch page and fixed layouts (debug only) */
-#define EDGETPU_IOCTL_KCI_SEND_V \
-	_IOW(EDGETPU_IOCTL_BASE, 34, __u32)
-
 /* The size of device properties pre-agreed with firmware */
 #define EDGETPU_DEV_PROP_SIZE 256
 /*

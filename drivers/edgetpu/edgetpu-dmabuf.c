@@ -632,30 +632,6 @@ err_detach:
 	return ret;
 }
 
-/*
- * Bring-up aid: copy @len bytes at @off of a dma-buf backed mapping into @buf.
- * dma_buf_vmap() may sleep, so this runs from process context only.
- */
-int edgetpu_read_dmabuf_mapping(struct edgetpu_mapping *map, u32 off, u8 *buf,
-				u32 len)
-{
-	struct edgetpu_dmabuf_map *dmap =
-		container_of(map, struct edgetpu_dmabuf_map, map);
-	struct iosys_map vmap;
-	int ret;
-
-	if (!dmap->dmabufs || !dmap->dmabufs[0])
-		return -EINVAL;
-	if (off + len > dmap->size)
-		return -EINVAL;
-	ret = dma_buf_vmap(dmap->dmabufs[0], &vmap);
-	if (ret)
-		return ret;
-	memcpy(buf, vmap.vaddr + off, len);
-	dma_buf_vunmap(dmap->dmabufs[0], &vmap);
-	return 0;
-}
-
 int edgetpu_map_dmabuf(struct edgetpu_device_group *group,
 		       struct edgetpu_map_dmabuf_ioctl *arg)
 {

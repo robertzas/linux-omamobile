@@ -7,7 +7,6 @@
 
 #include <linux/delay.h>
 #include <linux/iopoll.h>
-#include <linux/gsa/gsa_tpu.h>
 
 #include "edgetpu-config.h"
 #include "edgetpu-internal.h"
@@ -15,9 +14,6 @@
 #include "mobile-pm.h"
 
 #define TPU_DEFAULT_POWER_STATE		TPU_ACTIVE_UUD
-
-/* Defined below; mobile-pm.c calls it after the GSA has started the core. */
-static void janeiro_dump_state(struct edgetpu_dev *etdev, const char *tag);
 
 #include "mobile-pm.c"
 
@@ -70,31 +66,6 @@ static void janeiro_lpm_down(struct edgetpu_dev *etdev)
 	}
 }
 
-/*
- * Bring-up aid: one line with every register that says whether the TPU's
- * always-on island is out of reset and clocked. 0xdeadfeed is what the AON
- * CSRs read while their clock is off, so this distinguishes "the PSM has not
- * started yet" from "the AON island never came up".
- */
-static void janeiro_dump_state(struct edgetpu_dev *etdev, const char *tag)
-{
-	struct edgetpu_mobile_platform_dev *etmdev = to_mobile_dev(etdev);
-	int gsa_state = etmdev->gsa_dev ?
-		gsa_send_tpu_cmd(etmdev->gsa_dev, GSA_TPU_GET_STATE) : -1;
-
-	etdev_err(etdev,
-		  "%s: PSM0_STATUS=%#x PSM1_STATUS=%#x LPM_CONTROL=%#x AON_RESET=%#x AON_CLK=%#x AON_QUIESCE=%#x POWER_CONTROL=%#x GSA state=%d\n",
-		  tag,
-		  edgetpu_dev_read_32_sync(etdev, EDGETPU_PSM0_STATUS),
-		  edgetpu_dev_read_32_sync(etdev, EDGETPU_PSM1_STATUS),
-		  edgetpu_dev_read_32_sync(etdev, EDGETPU_REG_LPM_CONTROL),
-		  edgetpu_dev_read_32_sync(etdev, EDGETPU_REG_AON_RESET),
-		  edgetpu_dev_read_32_sync(etdev, EDGETPU_REG_AON_CLOCK_ENABLE),
-		  edgetpu_dev_read_32_sync(etdev, EDGETPU_REG_AON_FORCE_QUIESCE),
-		  edgetpu_dev_read_32_sync(etdev, EDGETPU_REG_POWER_CONTROL),
-		  gsa_state);
-}
-
 static int janeiro_lpm_up(struct edgetpu_dev *etdev)
 {
 	int ret;
@@ -104,7 +75,7 @@ static int janeiro_lpm_up(struct edgetpu_dev *etdev)
 	ret = readl_poll_timeout(etdev->regs.mem + EDGETPU_PSM0_STATUS, val, val & 0x80, 20,
 				 EDGETPU_LPM_CHANGE_TIMEOUT);
 	if (ret) {
-		janeiro_dump_state(etdev, "Set LPM0 failed");
+		etdev_err(etdev, "Set LPM0 failed: %d\n", ret);
 		return ret;
 	}
 	edgetpu_dev_write_32_sync(etdev, EDGETPU_PSM1_START, 1);
@@ -115,7 +86,6 @@ static int janeiro_lpm_up(struct edgetpu_dev *etdev)
 		return ret;
 	}
 
-	/* Configure the PSMs after both have acknowledged (vendor order). */
 	edgetpu_dev_write_32_sync(etdev, EDGETPU_PSM0_CFG, 0);
 	edgetpu_dev_write_32_sync(etdev, EDGETPU_PSM1_CFG, 0);
 
@@ -171,22 +141,6 @@ static void janeiro_firmware_down(struct edgetpu_dev *etdev)
 static int janeiro_acpm_set_rate(unsigned int id, unsigned long rate)
 {
 	return exynos_acpm_set_rate(id, rate);
-}
-
-/*
- * The PSM state machines live in the TPU's always-on island, which the GSA
- * holds in reset until it starts the core. Polling them before GSA_TPU_START
- * therefore cannot succeed, and on our cold path (image loaded and started by
- * the driver, unlike stock where ABL leaves the TPU running) it did not. Run
- * the LPM bring-up again once the GSA has released the core.
- */
-int janeiro_lpm_up_after_start(struct edgetpu_dev *etdev)
-{
-	int ret = janeiro_lpm_up(etdev);
-
-	janeiro_dump_state(etdev, ret ? "post-start LPM0 failed" :
-					      "post-start LPM0 up");
-	return ret;
 }
 
 int edgetpu_chip_pm_create(struct edgetpu_dev *etdev)

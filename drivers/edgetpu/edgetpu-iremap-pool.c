@@ -60,10 +60,6 @@ int edgetpu_iremap_pool_create(struct edgetpu_dev *etdev, void *base_vaddr,
 		return -ENOMEM;
 	}
 	etdev->iremap_pool = pool;
-	etdev_info(etdev,
-		   "iremap pool: vaddr %px dma %pad tpu %#llx phys %pap size %zu granule %zu\n",
-		   base_vaddr, &base_dma_addr, (unsigned long long)base_tpu_addr,
-		   &base_phys_addr, size, granule);
 	return 0;
 }
 

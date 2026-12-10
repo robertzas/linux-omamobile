@@ -9,22 +9,44 @@
  * domains (channel 0, as clk-acpm uses).
  *
  * The driver gets its handle from the standard "samsung,acpm-ipc" phandle.
- * Until the gs201 TPU node carries that property, fall back to the single
- * gs201 ACPM IPC node by compatible, so the module can be tested without a
- * new DTB. Remove the fallback once the DT property is in place.
  */
 
 #include <linux/device.h>
 #include <linux/err.h>
 #include <linux/firmware/samsung/exynos-acpm-protocol.h>
-#include <linux/of.h>
+#include <linux/mutex.h>
 
 #include <linux/acpm_dvfs.h>
 
 /* DVFS requests, including the TPU's power-state values, ride channel 0. */
 #define EDGETPU_ACPM_DVFS_CHAN	0
 
+/* Vendor debug requests carry this bit (mobile-pm.h TPU_DEBUG_REQ). */
+#define EDGETPU_ACPM_DEBUG_REQ	BIT(31)
+/* TPU_OFF in config-pwr-state.h. */
+#define EDGETPU_ACPM_STATE_OFF	0
+
 static struct acpm_handle *edgetpu_acpm;
+
+/*
+ * The thermal policy is a ceiling ACPM applies to every TPU level, the TPU
+ * firmware's own requests included. The thermal framework may change it while
+ * the TPU is off, and no ACPM request may reach the domain then (its power
+ * domain may be off), so keep the ceiling here and send it while the TPU is
+ * on: at once, and again after each power-up's first rate request.
+ */
+static DEFINE_MUTEX(edgetpu_acpm_lock);
+static unsigned long edgetpu_acpm_state;
+static unsigned long edgetpu_acpm_policy;
+
+static int edgetpu_acpm_send_policy(unsigned int id)
+{
+	if (!edgetpu_acpm_policy || edgetpu_acpm_state == EDGETPU_ACPM_STATE_OFF)
+		return 0;
+	return edgetpu_acpm->ops->dvfs.set_policy(edgetpu_acpm,
+						  EDGETPU_ACPM_DVFS_CHAN, id,
+						  edgetpu_acpm_policy * 1000);
+}
 
 int edgetpu_acpm_init(struct device *dev)
 {
@@ -34,21 +56,11 @@ int edgetpu_acpm_init(struct device *dev)
 		return 0;
 
 	handle = devm_acpm_get_by_phandle(dev);
-	if (IS_ERR(handle)) {
-		struct device_node *np;
-
-		np = of_find_compatible_node(NULL, NULL,
-					     "google,gs201-acpm-ipc");
-		if (!np)
-			return PTR_ERR(handle);
-		handle = devm_acpm_get_by_node(dev, np);
-		of_node_put(np);
-		if (IS_ERR(handle))
-			return PTR_ERR(handle);
-	}
+	if (IS_ERR(handle))
+		return PTR_ERR(handle);
 
 	if (!handle->ops || !handle->ops->dvfs.set_rate ||
-	    !handle->ops->dvfs.get_rate)
+	    !handle->ops->dvfs.get_rate || !handle->ops->dvfs.set_policy)
 		return -ENODEV;
 
 	edgetpu_acpm = handle;
@@ -57,12 +69,23 @@ int edgetpu_acpm_init(struct device *dev)
 
 int exynos_acpm_set_rate(unsigned int id, unsigned long rate)
 {
+	int ret;
+
 	if (!edgetpu_acpm)
 		return -ENODEV;
 
-	return edgetpu_acpm->ops->dvfs.set_rate(edgetpu_acpm,
-						EDGETPU_ACPM_DVFS_CHAN,
-						id, rate * 1000);
+	ret = edgetpu_acpm->ops->dvfs.set_rate(edgetpu_acpm,
+					       EDGETPU_ACPM_DVFS_CHAN, id,
+					       rate * 1000);
+	if (ret || (rate & EDGETPU_ACPM_DEBUG_REQ))
+		return ret;
+
+	mutex_lock(&edgetpu_acpm_lock);
+	edgetpu_acpm_state = rate;
+	ret = edgetpu_acpm_send_policy(id);
+	mutex_unlock(&edgetpu_acpm_lock);
+
+	return ret;
 }
 
 unsigned long exynos_acpm_get_rate(unsigned int id, unsigned long dbg_val)
@@ -86,5 +109,15 @@ int exynos_acpm_set_init_freq(unsigned int id, unsigned long freq)
 
 int exynos_acpm_set_policy(unsigned int id, unsigned long policy)
 {
-	return exynos_acpm_set_rate(id, policy);
+	int ret;
+
+	if (!edgetpu_acpm)
+		return -ENODEV;
+
+	mutex_lock(&edgetpu_acpm_lock);
+	edgetpu_acpm_policy = policy;
+	ret = edgetpu_acpm_send_policy(id);
+	mutex_unlock(&edgetpu_acpm_lock);
+
+	return ret;
 }

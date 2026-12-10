@@ -766,6 +766,7 @@ static const struct acpm_ops exynos_acpm_driver_ops = {
 	.dvfs = {
 		.set_rate = acpm_dvfs_set_rate,
 		.get_rate = acpm_dvfs_get_rate,
+		.set_policy = acpm_dvfs_set_policy,
 	},
 
 	.pmic = {

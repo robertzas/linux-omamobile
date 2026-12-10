@@ -79,7 +79,11 @@ patternProperties:
 
     properties:
       compatible:
-        const: google,gs101-pd
+        oneOf:
+          - const: google,gs101-pd
+          - items:
+              - const: google,gs201-pd
+              - const: google,gs101-pd
 
 required:
   - compatible
@@ -88,11 +92,12 @@ required:
 
 allOf:
   - if:
-      properties:
-        compatible:
-          contains:
-            const: google,gs201-pmu
-    else:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: google,gs201-pmu
+    then:
       required:
         - "#address-cells"
         - "#size-cells"

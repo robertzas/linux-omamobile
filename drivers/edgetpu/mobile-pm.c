@@ -441,67 +441,22 @@ static int mobile_power_up(struct edgetpu_pm *etpm)
 	struct edgetpu_mobile_platform_pwr *platform_pwr = &etmdev->platform_pwr;
 	int ret;
 
-	/*
-	 * With adopt_running_fw the bootloader may have left the block up; the
-	* normal power-up path insists on a block-down edge and answers EAGAIN
-	* (the wakelock ioctl's -11). Accept the running block instead.
-	 */
 	if (platform_pwr->is_block_down) {
-		int curr_state = exynos_acpm_get_rate(TPU_ACPM_DOMAIN, 0);
+		int times = 0;
 
-		/*
-		 * On this phone the TPU block is already powered when the first
-		 * client opens the device (ACPM state 0x226000, GSA INACTIVE), so
-		 * the block-down check never passes and the wakelock ioctl answers
-		 * -EAGAIN.  If ACPM already holds the block on there is no
-		 * shutdown to wait for; proceed.  A real power-down leaves ACPM at
-		 * TPU_OFF and keeps the wait below.
-		 */
-		if (curr_state > TPU_OFF) {
-			etdev_info(etdev,
-				   "block already powered (state %d); skipping the block-down wait\n",
-				   curr_state);
-		} else {
-			int times = 0;
-
-			do {
-				if (platform_pwr->is_block_down(etdev))
-					break;
-				usleep_range(BLOCK_DOWN_MIN_DELAY_US, BLOCK_DOWN_MAX_DELAY_US);
-			} while (++times < BLOCK_DOWN_RETRY_TIMES);
-			if (times >= BLOCK_DOWN_RETRY_TIMES &&
-			    !platform_pwr->is_block_down(etdev))
-				return -EAGAIN;
-		}
+		do {
+			if (platform_pwr->is_block_down(etdev))
+				break;
+			usleep_range(BLOCK_DOWN_MIN_DELAY_US, BLOCK_DOWN_MAX_DELAY_US);
+		} while (++times < BLOCK_DOWN_RETRY_TIMES);
+		if (times >= BLOCK_DOWN_RETRY_TIMES && !platform_pwr->is_block_down(etdev))
+			return -EAGAIN;
 	}
 
 	if (edgetpu_thermal_is_suspended(etdev->thermal)) {
 		etdev_warn_ratelimited(etdev,
 				       "power up rejected due to device thermal limit exceeded");
 		return -EAGAIN;
-	}
-
-	/*
-	 * Development test (TPU-PLAN L1b): if the bootloader left the TPU
-	 * running, do not run the power-up writes below.  mobile_pwr_state_set,
-	 * lpm_up and edgetpu_chip_init reinitialize the block and drop GSA back
-	 * to INACTIVE, which makes the firmware path unload the image and load a
-	 * fresh one.  Keep the running block and let
-	 * mobile_firmware_gsa_authenticate() adopt it.
-	 */
-	if (edgetpu_adopt_running_fw && etmdev->gsa_dev) {
-		int gsa_state = gsa_send_tpu_cmd(etmdev->gsa_dev, GSA_TPU_GET_STATE);
-
-		etdev_info(etdev, "GSA state before power-up: %d\n", gsa_state);
-		if (gsa_state == GSA_TPU_STATE_RUNNING) {
-			etdev_info(etdev,
-				   "adopting the running TPU: skipping the power-up writes\n");
-			if (etdev->kci)
-				edgetpu_kci_reinit(etdev->kci);
-			if (etdev->mailbox_manager)
-				edgetpu_mailbox_reset_mailboxes(etdev->mailbox_manager);
-			goto run_firmware;
-		}
 	}
 
 	ret = mobile_pwr_state_set(etpm->etdev, mobile_get_initial_pwr_state(etdev->dev));
@@ -511,16 +466,6 @@ static int mobile_power_up(struct edgetpu_pm *etpm)
 	if (ret)
 		return ret;
 
-	/*
-	 * Start the LPM state machines before the chip init, as Google's
-	 * driver does.  On a cold power-up (GSA INACTIVE) the PSM0/PSM1
-	 * starts acknowledge and LPM_CONTROL comes up (0x1240).  Without
-	 * them GSA still reports the core RUNNING, but the firmware never
-	 * consumes a KCI element (cmd head 0, response doorbell 0) and the
-	 * handshake times out.  Verified 2026-11-07: the T4-working module
-	 * calls lpm_up through this pointer and its handshake succeeds on
-	 * the same kernel, while a build without the call does not.
-	 */
 	if (platform_pwr->lpm_up)
 		platform_pwr->lpm_up(etdev);
 
@@ -535,7 +480,6 @@ static int mobile_power_up(struct edgetpu_pm *etpm)
 		edgetpu_mailbox_reset_mailboxes(etdev->mailbox_manager);
 	}
 
-run_firmware:
 	if (!etdev->firmware)
 		return 0;
 
@@ -558,7 +502,6 @@ run_firmware:
 		return 0;
 
 	/* attempt firmware run */
-	ret = 0;
 	switch (edgetpu_firmware_status_locked(etdev)) {
 	case FW_VALID:
 		ret = edgetpu_firmware_restart_locked(etdev, false);
@@ -569,10 +512,6 @@ run_firmware:
 	default:
 		break;
 	}
-#if IS_ENABLED(CONFIG_JANEIRO)
-	/* Bring-up: read-only post-start state (PSM, AON, GSA) before any reset. */
-	janeiro_dump_state(etdev, ret ? "power-up failed" : "power-up ok");
-#endif
 	if (ret) {
 		mobile_power_down(etpm);
 	} else {

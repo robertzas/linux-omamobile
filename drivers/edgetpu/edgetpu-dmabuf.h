@@ -20,8 +20,6 @@
  *
  * Returns zero on success or a negative errno on error.
  */
-int edgetpu_read_dmabuf_mapping(struct edgetpu_mapping *map, u32 off, u8 *buf, u32 len);
-
 int edgetpu_map_dmabuf(struct edgetpu_device_group *group,
 		       struct edgetpu_map_dmabuf_ioctl *arg);
 /* unmap the dma-buf backed buffer from a device group */

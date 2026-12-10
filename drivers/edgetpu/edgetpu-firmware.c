@@ -287,8 +287,6 @@ static int edgetpu_firmware_handshake(struct edgetpu_firmware *et_fw)
 	et_fw->p->fw_info.fw_build_time = 0;
 	et_fw->p->fw_info.fw_flavor = FW_FLAVOR_UNKNOWN;
 	et_fw->p->fw_info.fw_changelist = 0;
-	/* Bring-up: give the just-started core time to bring up its KCI. */
-	msleep(50);
 	fw_flavor = edgetpu_kci_fw_info(etdev->kci, &et_fw->p->fw_info);
 	if (fw_flavor < 0) {
 		etdev_err(etdev, "firmware handshake failed: %d", fw_flavor);

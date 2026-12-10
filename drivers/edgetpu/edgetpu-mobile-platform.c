@@ -465,15 +465,8 @@ static int edgetpu_mobile_platform_probe(struct platform_device *pdev,
 
 	dev_info(dev, "%s edgetpu initialized. Build: %s", etdev->dev_name, get_driver_commit());
 
-	/*
-	 * Turn the device off unless a client request is already received.
-	 * With adopt_running_fw, leave the bootloader's TPU power state alone:
-	 * a shutdown here unloads or resets the image the bootloader started,
-	 * before the first client can adopt it. The client's open then checks
-	 * GSA for a RUNNING image.
-	 */
-	if (!edgetpu_adopt_running_fw)
-		edgetpu_pm_shutdown(etdev, false);
+	/* Turn the device off unless a client request is already received. */
+	edgetpu_pm_shutdown(etdev, false);
 
 	edgetpu_debug_pointer = etdev;
 

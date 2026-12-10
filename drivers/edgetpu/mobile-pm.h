@@ -51,9 +51,6 @@ int edgetpu_mobile_pm_create(struct edgetpu_dev *etdev);
  */
 int edgetpu_chip_pm_create(struct edgetpu_dev *etdev);
 
-/* Run the LPM bring-up again after GSA releases the TPU core. */
-int janeiro_lpm_up_after_start(struct edgetpu_dev *etdev);
-
 /*
  * Destroy power management interface for an edgetpu device on mobile chipsets.
  */

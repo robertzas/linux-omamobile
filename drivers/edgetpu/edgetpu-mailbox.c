@@ -13,16 +13,11 @@
 #include <linux/kernel.h>
 #include <linux/mmzone.h> /* MAX_ORDER_NR_PAGES */
 #include <linux/slab.h>
-#include <linux/workqueue.h>
-#include <linux/scatterlist.h>
 
 #include "edgetpu-device-group.h"
 #include "edgetpu-iremap-pool.h"
 #include "edgetpu-kci.h"
 #include "edgetpu-mailbox.h"
-
-int edgetpu_read_dmabuf_mapping(struct edgetpu_mapping *map, u32 off, u8 *buf,
-				u32 len);
 #include "edgetpu-mmu.h"
 #include "edgetpu-sw-watchdog.h"
 #include "edgetpu-wakelock.h"
@@ -120,144 +115,9 @@ static void edgetpu_mailbox_disable_ith(struct edgetpu_mailbox_manager *mgr,
 	edgetpu_mailbox_disable(&mbox);
 }
 
-/*
- * Bring-up aid: dump the payload an element's DMA descriptor points at, so a
- * client's buffer contents can be read from dmesg. The translation needs the
- * group's mapping lock, which an IRQ handler may not take, so the work is
- * handed to a workqueue with a reference on the group.
- */
-struct edgetpu_vii_payload_dump {
-	struct work_struct work;
-	struct edgetpu_device_group *group;
-	u64 iova;
-	u32 size;
-	u32 hdr[12]; /* the 48-byte command element, header included */
-};
-
-static void edgetpu_vii_payload_dump_fn(struct work_struct *work)
-{
-	struct edgetpu_vii_payload_dump *d =
-		container_of(work, struct edgetpu_vii_payload_dump, work);
-	struct edgetpu_mapping_root *root;
-	struct edgetpu_mapping *map;
-	u8 *buf;
-	u32 len, off, i;
-	int ret = 0;
-	bool dmabuf = false;
-
-	etdev_info(d->group->etdev,
-		   "vii-elem: %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		   d->hdr[0], d->hdr[1], d->hdr[2], d->hdr[3], d->hdr[4],
-		   d->hdr[5], d->hdr[6], d->hdr[7], d->hdr[8], d->hdr[9],
-		   d->hdr[10], d->hdr[11]);
-
-	/* The runtime's buffers are dma-buf backed; ours are host mappings. */
-	root = &d->group->host_mappings;
-	edgetpu_mapping_lock(root);
-	map = edgetpu_mapping_find_locked(root, ALL_DIES, d->iova);
-	if (!map)
-		map = edgetpu_mapping_find_locked(root, 0, d->iova);
-	if (!map) {
-		edgetpu_mapping_unlock(root);
-		root = &d->group->dmabuf_mappings;
-		dmabuf = true;
-		edgetpu_mapping_lock(root);
-		map = edgetpu_mapping_find_locked(root, ALL_DIES, d->iova);
-		if (!map)
-			map = edgetpu_mapping_find_locked(root, 0, d->iova);
-	}
-	if (!map) {
-		etdev_info(d->group->etdev,
-			   "vii-payload iova %#llx size %u: no mapping\n",
-			   d->iova, d->size);
-		goto out;
-	}
-	off = d->iova - map->device_address;
-	len = min_t(u32, d->size, 512);
-	if ((!dmabuf && !map->sgt.sgl) || off + len > map->map_size) {
-		etdev_info(d->group->etdev,
-			   "vii-payload iova %#llx size %u: off %u past map size %zu\n",
-			   d->iova, d->size, off, map->map_size);
-		goto out;
-	}
-	/* Read through the pinned pages: a kworker has no user mm. */
-	buf = kmalloc(len, GFP_KERNEL);
-	if (!buf)
-		goto out;
-	if (dmabuf)
-		ret = edgetpu_read_dmabuf_mapping(map, off, buf, len);
-	else
-		ret = sg_copy_buffer(map->sgt.sgl, map->sgt.nents, buf, len,
-				     off, true);
-	etdev_info(d->group->etdev,
-		   "vii-payload iova %#llx size %u off %u copied %d\n",
-		   d->iova, d->size, off, ret);
-	for (i = 0; i + 15 < len; i += 16)
-		etdev_info(d->group->etdev,
-			   "vii-payload %u: %08x %08x %08x %08x\n", i,
-			   *(u32 *)(buf + i), *(u32 *)(buf + i + 4),
-			   *(u32 *)(buf + i + 8), *(u32 *)(buf + i + 12));
-	for (; i + 3 < len; i += 4)
-		etdev_info(d->group->etdev, "vii-payload %u: %08x\n", i,
-			   *(u32 *)(buf + i));
-	kfree(buf);
-out:
-	edgetpu_mapping_unlock(root);
-	edgetpu_device_group_put(d->group);
-	kfree(d);
-}
-
-static void edgetpu_vii_payload_dump_schedule(struct edgetpu_mailbox *mailbox)
-{
-	struct edgetpu_device_group *group = mailbox->internal.group;
-	struct edgetpu_vii_payload_dump *d;
-	u8 *cq;
-	u64 iova;
-	u32 size, head, slot;
-
-	if (!group || !group->vii.cmd_queue_mem.vaddr)
-		return;
-	cq = group->vii.cmd_queue_mem.vaddr;
-	/* dump the last consumed element (the firmware advances head first) */
-	head = EDGETPU_MAILBOX_CMD_QUEUE_READ(mailbox, head);
-	slot = (CIRCULAR_QUEUE_REAL_INDEX(head) + mailbox->cmd_queue_size - 1) %
-	       mailbox->cmd_queue_size;
-	iova = *(u64 *)(cq + slot * 48 + 16);
-	size = *(u32 *)(cq + slot * 48 + 24);
-	if (!iova || !size)
-		return;
-	d = kmalloc(sizeof(*d), GFP_ATOMIC);
-	if (!d)
-		return;
-	memcpy(d->hdr, cq + slot * 48, 48);
-	INIT_WORK(&d->work, edgetpu_vii_payload_dump_fn);
-	d->group = edgetpu_device_group_get(group);
-	d->iova = iova;
-	d->size = size;
-	schedule_work(&d->work);
-}
-
 static void edgetpu_vii_irq_handler(struct edgetpu_mailbox *mailbox)
 {
-	struct edgetpu_device_group *group = mailbox->internal.group;
-	u32 *cq = group ? group->vii.cmd_queue_mem.vaddr : NULL;
-	u32 *rq = group ? group->vii.resp_queue_mem.vaddr : NULL;
-
-	etdev_info(mailbox->etdev,
-		   "%s: mbox %u group %px rhead %u rtail %u\n"
-		   "cq %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x %08x\n"
-		   "rq %08x %08x %08x %08x %08x %08x %08x %08x\n",
-		   __func__, mailbox->mailbox_id, group, mailbox->resp_queue_head,
-		   EDGETPU_MAILBOX_RESP_QUEUE_READ(mailbox, tail),
-		   cq ? cq[0] : 0, cq ? cq[1] : 0, cq ? cq[2] : 0,
-		   cq ? cq[3] : 0, cq ? cq[4] : 0, cq ? cq[5] : 0,
-		   cq ? cq[6] : 0, cq ? cq[7] : 0, cq ? cq[8] : 0,
-		   cq ? cq[9] : 0, cq ? cq[10] : 0, cq ? cq[11] : 0,
-		   rq ? rq[0] : 0, rq ? rq[1] : 0,
-		   rq ? rq[2] : 0, rq ? rq[3] : 0, rq ? rq[4] : 0,
-		   rq ? rq[5] : 0, rq ? rq[6] : 0, rq ? rq[7] : 0);
-	edgetpu_vii_payload_dump_schedule(mailbox);
-	if (group)
+	if (mailbox->internal.group)
 		edgetpu_group_notify(mailbox->internal.group,
 				     EDGETPU_EVENT_RESPDATA);
 }
@@ -570,9 +430,6 @@ int edgetpu_mailbox_init_vii(struct edgetpu_vii *vii,
 	if (IS_ERR(mailbox))
 		return PTR_ERR(mailbox);
 
-	etdev_info(group->etdev, "%s: pasid %d mailbox %u\n", __func__,
-		   group->etdomain ? group->etdomain->pasid : -1,
-		   mailbox->mailbox_id);
 	cmd_queue_size = convert_runtime_queue_size_to_fw(attr->cmd_queue_size,
 							  attr->sizeof_cmd);
 	resp_queue_size = convert_runtime_queue_size_to_fw(
@@ -610,11 +467,6 @@ int edgetpu_mailbox_init_vii(struct edgetpu_vii *vii,
 	etdev_dbg(group->etdev, "%s: mbox %u rspq iova=%pad dma=%pad\n", __func__,
 		  mailbox->mailbox_id, &vii->resp_queue_mem.tpu_addr,
 		  &vii->resp_queue_mem.dma_addr);
-	etdev_info(group->etdev,
-		   "%s: mbox %u cmdq iova=%pad dma=%pad rspq iova=%pad dma=%pad\n",
-		   __func__, mailbox->mailbox_id, &vii->cmd_queue_mem.tpu_addr,
-		   &vii->cmd_queue_mem.dma_addr, &vii->resp_queue_mem.tpu_addr,
-		   &vii->resp_queue_mem.dma_addr);
 	mailbox->internal.group = edgetpu_device_group_get(group);
 	vii->etdev = group->etdev;
 	vii->mailbox = mailbox;

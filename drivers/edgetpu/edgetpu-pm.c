@@ -32,8 +32,6 @@ struct edgetpu_pm_private {
 	struct mutex lock;
 	/* Power up counter. Protected by @lock */
 	int power_up_count;
-	/* Total power-ups in this boot; never reset. Protected by @lock */
-	int power_up_total;
 	/* Flag indicating a deferred power down is pending. Protected by @lock */
 	bool power_down_pending;
 	/* Worker to handle async power down retry */
@@ -58,24 +56,9 @@ static int edgetpu_pm_get_locked(struct edgetpu_pm *etpm)
 		if (etpm->p->power_down_pending) {
 			etpm->p->power_down_pending = false;
 		} else {
-			/*
-			 * K1: the TPU does not come back in the same boot. After a power
-			 * down the GSA/AON island stays unclocked (AON_* read 0xdeadfeed)
-			 * and the next power_up times out. Refuse it at once, and say so,
-			 * instead of stalling a client for the whole timeout.
-			 */
-			if (etpm->p->power_up_total) {
-				etpm->p->power_up_count--;
-				etdev_err(etpm->etdev,
-					  "K1: power-up %d refused; the TPU cannot come back in this boot\n",
-					  etpm->p->power_up_total + 1);
-				return -EBUSY;
-			}
 			ret = etpm->p->handlers->power_up(etpm);
-			if (!ret) {
+			if (!ret)
 				edgetpu_mailbox_restore_active_mailbox_queues(etpm->etdev);
-				etpm->p->power_up_total++;
-			}
 		}
 	}
 	if (ret)

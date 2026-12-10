@@ -2343,10 +2343,6 @@ static int binder_translate_handle(struct flat_binder_object *fp,
 				NULL, &dest_rdata);
 		if (ret)
 			goto done;
-		pr_info_ratelimited("omamobile binder xlat %d:%d: src desc %d strong %d -> pid %d desc %d\n",
-				    proc->pid, thread->pid, src_rdata.desc,
-				    src_rdata.strong, target_proc->pid,
-				    dest_rdata.desc);
 
 		fp->binder = 0;
 		fp->handle = dest_rdata.desc;
@@ -3147,11 +3143,6 @@ static void binder_transaction(struct binder_proc *proc,
 	t->is_reply = reply;
 	if (!reply && !(tr->flags & TF_ONE_WAY))
 		t->from = thread;
-	pr_info_ratelimited("omamobile binder txn pid %d code %u flags 0x%x oneway %d reply %d handle %u from %d\n",
-			    proc->pid, tr->code, tr->flags,
-			    !!(tr->flags & TF_ONE_WAY), reply,
-			    tr->target.handle,
-			    t->from ? t->from->pid : 0);
 
 	if (reply) {
 		binder_inner_proc_lock(proc);
@@ -4800,10 +4791,6 @@ retry:
 	trace_binder_wait_for_work(wait_for_proc_work,
 				   !!thread->transaction_stack,
 				   !binder_worklist_empty(proc, &thread->todo));
-	pr_info_ratelimited("omamobile binder read pid %d wait_proc %d stack %d todo %d\n",
-			    proc->pid, wait_for_proc_work,
-			    !!thread->transaction_stack,
-			    !binder_worklist_empty(proc, &thread->todo));
 	if (wait_for_proc_work) {
 		if (!(thread->looper & (BINDER_LOOPER_STATE_REGISTERED |
 					BINDER_LOOPER_STATE_ENTERED))) {

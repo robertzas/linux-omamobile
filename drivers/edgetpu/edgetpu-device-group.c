@@ -472,9 +472,8 @@ void edgetpu_group_notify(struct edgetpu_device_group *group, uint event_id)
 	if (event_id >= EDGETPU_EVENT_COUNT)
 		return;
 
-	etdev_info(group->etdev, "%s: group %u id=%u eventfd %px\n", __func__,
-		   group->workload_id, event_id,
-		   group->events.eventfds[event_id]);
+	etdev_dbg(group->etdev, "%s: group %u id=%u", __func__,
+		  group->workload_id, event_id);
 	read_lock(&group->events.lock);
 	if (group->events.eventfds[event_id])
 		eventfd_signal(group->events.eventfds[event_id]);
@@ -862,11 +861,6 @@ int edgetpu_device_group_finalize(struct edgetpu_device_group *group)
 	}
 
 	leader = group->members[0];
-	etdev_info(group->etdev,
-		   "finalize: detachable %d wakelock %d context %u\n",
-		   group->mailbox_detachable,
-		   edgetpu_wakelock_count_locked(leader->wakelock),
-		   group->context_id);
 	/*
 	 * Initialize VII mailbox if
 	 * 1. mailbox is non-detachable: VII is assigned and has the same life
@@ -905,12 +899,9 @@ int edgetpu_device_group_finalize(struct edgetpu_device_group *group)
 	/* send KCI only if the device is powered on */
 	if (edgetpu_wakelock_count_locked(leader->wakelock)) {
 		ret = edgetpu_device_group_kci_finalized(group);
-		etdev_info(group->etdev, "finalize: kci_finalized ret %d\n", ret);
 		if (ret)
 			goto err_remove_remote_dram;
 	}
-	etdev_info(group->etdev, "finalize: mailbox_attached %d context %u\n",
-		   mailbox_attached, group->context_id);
 
 	group->status = EDGETPU_DEVICE_GROUP_FINALIZED;
 
@@ -1626,91 +1617,6 @@ int edgetpu_device_group_unmap(struct edgetpu_device_group *group,
 	return 0;
 }
 
-/*
- * The Janeiro firmware reads a setup payload through its physical address and
- * needs the runtime's scratch mapping in the payload. The stock runtime writes
- * the command through its userspace queue, so fix it here before the doorbell
- * instead of relying on libc interposition in each client.
- */
-/*
- * Bring-up workaround from before the TPU's PASID domains were programmed
- * into the SysMMU: copy a synced setup payload to a low physical page and
- * remap its IOVA there. It rewrites any 128 B-4 KiB buffer on sync, so it is
- * off unless asked for.
- */
-static bool edgetpu_vii_setup_rewrite;
-module_param_named(vii_setup_rewrite, edgetpu_vii_setup_rewrite, bool, 0644);
-
-static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
-					   struct edgetpu_mapping *map,
-					   const struct edgetpu_sync_ioctl *arg)
-{
-	enum edgetpu_context_id context_id =
-		edgetpu_group_context_id_locked(group);
-	struct edgetpu_mapping *scratch_map;
-	struct rb_node *node;
-	phys_addr_t phys = 0;
-	u64 scratch_iova = 0;
-	u8 *payload;
-	int ret, prot;
-
-	if (arg->size < 0x80 || arg->size > 0x1000 ||
-	    !group->vii.mailbox || !group->vii.cmd_queue_mem.vaddr)
-		return 0;
-	etdev_info(group->etdev, "VII sync candidate iova %#llx size %llu\n",
-		   arg->device_address, (unsigned long long)arg->size);
-	payload = kmalloc(arg->size, GFP_KERNEL);
-	if (!payload)
-		return -ENOMEM;
-	if (sg_copy_buffer(map->sgt.sgl, map->sgt.nents, payload, arg->size,
-			   arg->offset, true) != arg->size) {
-		ret = -EFAULT;
-		goto out;
-	}
-	for (node = rb_first(&group->host_mappings.rb); node;
-	     node = rb_next(node)) {
-		scratch_map = container_of(node, struct edgetpu_mapping, node);
-		if (scratch_map != map && scratch_map->map_size >= 0x100000) {
-			scratch_iova = scratch_map->device_address;
-			break;
-		}
-	}
-	if (!scratch_iova) {
-		for (node = rb_first(&group->dmabuf_mappings.rb); node;
-		     node = rb_next(node)) {
-			scratch_map = container_of(node, struct edgetpu_mapping,
-						   node);
-			if (scratch_map->map_size >= 0x100000) {
-				scratch_iova = scratch_map->device_address;
-				break;
-			}
-		}
-	}
-	if (!scratch_iova) {
-		ret = -EINVAL;
-		goto out;
-	}
-	*(u64 *)(payload + 56) = scratch_iova;
-	ret = edgetpu_kci_lowmem_write(group->etdev, payload, arg->size, &phys);
-	if (ret)
-		goto out;
-	/* The runtime writes its command after this sync. Keep its IOVA but point
-	 * it at the finalized low-memory payload in the group's IOMMU domain. */
-	edgetpu_mmu_remove_translation(group->etdev, arg->device_address,
-				       PAGE_ALIGN(arg->size), context_id);
-	prot = mmu_flag_to_iommu_prot(0, group->etdev->dev, map->dir);
-	ret = edgetpu_mmu_add_translation(group->etdev, arg->device_address, phys,
-					 PAGE_ALIGN(arg->size), prot, context_id);
-	if (!ret)
-		etdev_info(group->etdev,
-			   "VII setup mapping iova %#llx phys %pad scratch %#llx bytes %llu\n",
-			   arg->device_address, &phys, scratch_iova,
-			   (unsigned long long)arg->size);
-out:
-	kfree(payload);
-	return ret;
-}
-
 int edgetpu_device_group_sync_buffer(struct edgetpu_device_group *group,
 				     const struct edgetpu_sync_ioctl *arg)
 {
@@ -1750,8 +1656,6 @@ int edgetpu_device_group_sync_buffer(struct edgetpu_device_group *group,
 	hmap = container_of(map, struct edgetpu_host_map, map);
 	ret = group_sync_host_map(group, hmap, arg->offset, arg->size, dir,
 				  arg->flags & EDGETPU_SYNC_FOR_CPU);
-	if (!ret && edgetpu_vii_setup_rewrite)
-		ret = edgetpu_group_vii_setup_payload(group, map, arg);
 unlock_mapping:
 	edgetpu_mapping_unlock(&group->host_mappings);
 unlock_group:

@@ -42,10 +42,6 @@
 #define KCI_TIMEOUT	(1000)
 #endif
 
-/* Bring-up: the firmware may need longer than the compile-time default. */
-static uint kci_timeout_ms = KCI_TIMEOUT;
-module_param(kci_timeout_ms, uint, 0644);
-
 static inline int check_etdev_state(struct edgetpu_kci *kci, char *opstring)
 {
 	int ret = edgetpu_get_state_errno_locked(kci->mailbox->etdev);
@@ -486,10 +482,6 @@ int edgetpu_kci_init(struct edgetpu_mailbox_manager *mgr,
 	}
 	kci->resp_queue = kci->resp_queue_mem.vaddr;
 	spin_lock_init(&kci->resp_queue_lock);
-	etdev_info(mgr->etdev, "KCI queues: cmd tpu=%#llx resp tpu=%#llx size %u\n",
-		   (unsigned long long)kci->cmd_queue_mem.tpu_addr,
-		   (unsigned long long)kci->resp_queue_mem.tpu_addr,
-		   (u32)QUEUE_SIZE);
 	etdev_dbg(mgr->etdev, "%s: rspq kva=%pK iova=%pad dma=%pad", __func__,
 		  kci->resp_queue_mem.vaddr, &kci->resp_queue_mem.tpu_addr,
 		  &kci->resp_queue_mem.dma_addr);
@@ -519,8 +511,6 @@ int edgetpu_kci_reinit(struct edgetpu_kci *kci)
 
 	if (!mailbox)
 		return -ENODEV;
-	/* The firmware restarts with sequence 0: match it. */
-	kci->cur_seq = 0;
 	ret = edgetpu_mailbox_set_queue(mailbox, MAILBOX_CMD_QUEUE,
 					kci->cmd_queue_mem.tpu_addr,
 					QUEUE_SIZE);
@@ -668,7 +658,7 @@ int edgetpu_kci_push_cmd(struct edgetpu_kci *kci,
 		       kci->resp_doorbell_waitq,
 		       EDGETPU_MAILBOX_CMD_QUEUE_READ(kci->mailbox, head)
 		       != (tail ^ CIRCULAR_QUEUE_WRAP_BIT),
-		       msecs_to_jiffies(kci_timeout_ms));
+		       msecs_to_jiffies(KCI_TIMEOUT));
 	if (!ret) {
 		ret = -ETIMEDOUT;
 		goto out;
@@ -690,10 +680,6 @@ int edgetpu_kci_push_cmd(struct edgetpu_kci *kci,
 	edgetpu_mailbox_inc_cmd_queue_tail(kci->mailbox, 1);
 	/* triggers doorbell */
 	EDGETPU_MAILBOX_CMD_QUEUE_WRITE_SYNC(kci->mailbox, doorbell_set, 1);
-	etdev_info(kci->mailbox->etdev,
-		   "KCI tx code %u seq %llu tail %u head %u\n",
-		   cmd->code, cmd->seq, tail,
-		   EDGETPU_MAILBOX_CMD_QUEUE_READ(kci->mailbox, head));
 	/* bumps sequence number after the command is sent */
 	if (!(cmd->seq & KCI_REVERSE_FLAG))
 		kci->cur_seq++;
@@ -728,15 +714,10 @@ static int edgetpu_kci_send_cmd_return_resp(
 
 	ret = wait_event_timeout(kci->wait_list_waitq,
 				 resp->status != KCI_STATUS_WAITING_RESPONSE,
-				 msecs_to_jiffies(kci_timeout_ms));
+				 msecs_to_jiffies(KCI_TIMEOUT));
 	if (!ret) {
-		etdev_info(kci->mailbox->etdev,
-			   "KCI timeout code %u seq %llu status %u head %u doorbell %u rtail %u rhead %u\n",
-			   cmd->code, cmd->seq, resp->status,
-			   EDGETPU_MAILBOX_CMD_QUEUE_READ(kci->mailbox, head),
-			   EDGETPU_MAILBOX_RESP_QUEUE_READ(kci->mailbox, doorbell_status),
-			   EDGETPU_MAILBOX_RESP_QUEUE_READ(kci->mailbox, tail),
-			   EDGETPU_MAILBOX_RESP_QUEUE_READ(kci->mailbox, head));
+		etdev_dbg(kci->mailbox->etdev, "%s: event wait timeout",
+			  __func__);
 		edgetpu_kci_del_wait_resp(kci, resp);
 		return -ETIMEDOUT;
 	}
@@ -826,14 +807,9 @@ int edgetpu_kci_join_group(struct edgetpu_kci *kci, u8 n_dies, u8 vid)
 	int ret;
 
 	ret = check_etdev_state(kci, "join group");
-	etdev_info(kci->mailbox->etdev, "%s: n_dies %u vid %u state_ret %d\n",
-		   __func__, n_dies, vid, ret);
 	if (ret)
 		return ret;
-	ret = edgetpu_kci_send_cmd_with_data(kci, &cmd, &detail, sizeof(detail));
-	etdev_info(kci->mailbox->etdev, "%s: vid %u ret %d\n", __func__, vid,
-		   ret);
-	return ret;
+	return edgetpu_kci_send_cmd_with_data(kci, &cmd, &detail, sizeof(detail));
 }
 
 int edgetpu_kci_leave_group(struct edgetpu_kci *kci)
@@ -1059,18 +1035,11 @@ int edgetpu_kci_open_device(struct edgetpu_kci *kci, u32 mailbox_map, u32 client
 	int ret;
 
 	ret = check_etdev_state(kci, "open device");
-	etdev_info(kci->mailbox->etdev,
-		   "OPEN_DEVICE: mailbox_map %#x priv %u vcid %d first %d state_ret %d\n",
-		   mailbox_map, client_priv, vcid, first_open, ret);
 	if (ret)
 		return ret;
 	if (vcid < 0)
-		ret = edgetpu_kci_send_cmd(kci, &cmd);
-	else
-		ret = edgetpu_kci_send_cmd_with_data(kci, &cmd, &detail,
-						     sizeof(detail));
-	etdev_info(kci->mailbox->etdev, "OPEN_DEVICE ret %d\n", ret);
-	return ret;
+		return edgetpu_kci_send_cmd(kci, &cmd);
+	return edgetpu_kci_send_cmd_with_data(kci, &cmd, &detail, sizeof(detail));
 }
 
 int edgetpu_kci_close_device(struct edgetpu_kci *kci, u32 mailbox_map)

@@ -16,7 +16,11 @@ maintainers:
 
 properties:
   compatible:
-    const: google,gs101-dtzpc
+    oneOf:
+      - const: google,gs101-dtzpc
+      - items:
+          - const: google,gs201-dtzpc
+          - const: google,gs101-dtzpc
 
   clocks:
     maxItems: 1
@@ -26,8 +30,20 @@ properties:
 
 required:
   - compatible
-  - clocks
   - reg
+
+allOf:
+  # gs201's BLK_TPU D_TZPC is clocked from CMU_TPU, which ACPM programs and
+  # no Linux clock driver describes.
+  - if:
+      not:
+        properties:
+          compatible:
+            contains:
+              const: google,gs201-dtzpc
+    then:
+      required:
+        - clocks
 
 additionalProperties: false
 

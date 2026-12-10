@@ -80,8 +80,6 @@
 /* Commands (gsa_mbox.h, enum gsa_mbox_cmd) */
 #define GSA_MB_CMD_AUTH_IMAGE		1
 #define GSA_MB_CMD_LOAD_TPU_FW_IMG	50
-#define GSA_MB_CMD_TPU_CMD		51
-#define GSA_MB_CMD_UNLOAD_TPU_FW_IMG	52
 #define GSA_MB_CMD_LOAD_AOC_FW_IMG	90
 #define GSA_MB_CMD_AOC_CMD		91
 #define GSA_MB_CMD_UNLOAD_AOC_FW_IMG	92
@@ -113,10 +111,6 @@ MODULE_PARM_DESC(aoc_query, "Expose aoc_state (GSA_MB_CMD_AOC_CMD, GET_STATE) in
 static bool aoc_cmd_mbox;
 module_param(aoc_cmd_mbox, bool, 0444);
 MODULE_PARM_DESC(aoc_cmd_mbox, "Send AoC state commands on the mailbox (cmd 91) instead of through Trusty");
-
-static bool tpu_cmd_mbox;
-module_param(tpu_cmd_mbox, bool, 0444);
-MODULE_PARM_DESC(tpu_cmd_mbox, "Send TPU commands on the mailbox (cmd 51/52) instead of through Trusty");
 
 static bool s2mpu_probe;
 module_param(s2mpu_probe, bool, 0444);
@@ -756,16 +750,9 @@ EXPORT_SYMBOL_GPL(gsa_unload_aoc_fw_image);
  */
 int gsa_send_tpu_cmd(struct device *dev, enum gsa_tpu_cmd cmd)
 {
-	struct gsa *gsa = dev_get_drvdata(dev);
-	int ret;
+	int ret = gsa_tz_tpu_cmd(dev_get_drvdata(dev), cmd);
 
-	if (tpu_cmd_mbox)
-		ret = gsa_mbox_state_cmd(gsa, GSA_MB_CMD_TPU_CMD, cmd);
-	else
-		ret = gsa_tz_tpu_cmd(gsa, cmd);
-
-	dev_info(dev, "TPU cmd %u (%s): %d\n", cmd,
-		 tpu_cmd_mbox ? "mailbox" : "Trusty", ret);
+	dev_dbg(dev, "TPU cmd %u: %d\n", cmd, ret);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(gsa_send_tpu_cmd);
@@ -781,20 +768,9 @@ EXPORT_SYMBOL_GPL(gsa_send_tpu_cmd);
  */
 int gsa_unload_tpu_fw_image(struct device *dev)
 {
-	struct gsa *gsa = dev_get_drvdata(dev);
-	u32 err;
-	int ret;
+	int ret = gsa_tz_tpu_unload(dev_get_drvdata(dev));
 
-	if (tpu_cmd_mbox) {
-		ret = gsa_cmd(gsa, GSA_MB_CMD_UNLOAD_TPU_FW_IMG, NULL, 0, NULL, 0,
-			      &err);
-		if (ret > 0)
-			ret = 0;
-	} else {
-		ret = gsa_tz_tpu_unload(gsa);
-	}
-	dev_info(dev, "TPU unload (%s): %d\n",
-		 tpu_cmd_mbox ? "mailbox" : "Trusty", ret);
+	dev_dbg(dev, "TPU unload: %d\n", ret);
 	return ret;
 }
 EXPORT_SYMBOL_GPL(gsa_unload_tpu_fw_image);
