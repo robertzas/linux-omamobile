@@ -544,6 +544,50 @@ int edgetpu_mobile_firmware_reset_cpu(struct edgetpu_dev *etdev, bool assert_res
 	return 0;
 }
 
+#include <linux/seq_file.h>
+
+/*
+ * Read-only dump of the image config the driver parsed from the firmware
+ * header. The GSA maps these regions; the AP maps the non-secure ones. It is
+ * what the firmware's global scratch must match, so a shifted parse would
+ * fail the setup after the gate opens.
+ */
+void edgetpu_mobile_image_config_show(struct edgetpu_dev *etdev,
+				      struct seq_file *s)
+{
+	struct mobile_image_config *cfg;
+	int i;
+
+	if (!etdev->firmware) {
+		seq_puts(s, "no firmware object\n");
+		return;
+	}
+	cfg = mobile_firmware_get_image_config(etdev);
+	if (!cfg) {
+		seq_puts(s, "no image config: the firmware is not loaded\n");
+		return;
+	}
+	seq_printf(s, "version=%u privilege=%u mappings=%u ns_mappings=%u\n",
+		   cfg->config_version, cfg->privilege_level,
+		   cfg->num_iommu_mapping, cfg->num_ns_iommu_mappings);
+	seq_printf(s, "carveout=%#x firmware=%#x size=%#x\n",
+		   cfg->carveout_base, cfg->firmware_base, cfg->firmware_size);
+	seq_printf(s, "remap=%#x..%#x\n",
+		   cfg->remapped_region_start, cfg->remapped_region_end);
+	for (i = 0; i < cfg->num_iommu_mapping && i < MAX_IOMMU_MAPPINGS; i++)
+		seq_printf(s, "map[%d] virt=%#x phys=%#x size=%#zx\n", i,
+			   cfg->mappings[i].virt_address,
+			   cfg->mappings[i].image_config_value & ~0xfffU,
+			   (size_t)CONFIG_TO_SIZE(
+				   cfg->mappings[i].image_config_value));
+	for (i = 0; i < cfg->num_ns_iommu_mappings &&
+		    i < MAX_NS_IOMMU_MAPPINGS; i++)
+		seq_printf(s, "ns[%d] cfg=%#x addr=%#x size=%#x\n", i,
+			   cfg->ns_iommu_mappings[i],
+			   cfg->ns_iommu_mappings[i] & ~0xfffU,
+			   CONFIG_TO_MBSIZE(cfg->ns_iommu_mappings[i]));
+}
+
 static const struct edgetpu_firmware_chip_data mobile_firmware_chip_data = {
 	.default_firmware_name = EDGETPU_DEFAULT_FIRMWARE_NAME,
 	.after_create = mobile_firmware_after_create,

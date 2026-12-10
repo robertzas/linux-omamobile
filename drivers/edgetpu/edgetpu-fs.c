@@ -33,6 +33,8 @@
 #include "edgetpu-dmabuf.h"
 #include "edgetpu-dram.h"
 #include "edgetpu-firmware.h"
+#include <linux/gfp.h>
+#include <linux/mm.h>
 #include "edgetpu-internal.h"
 #include "edgetpu-iremap-pool.h"
 #include "edgetpu-kci.h"
@@ -1074,7 +1076,7 @@ DEFINE_DEBUGFS_ATTRIBUTE(fops_wakelock, NULL, edgetpu_pm_debugfs_set_wakelock,
  * kci_send; the return value is the firmware's response code (or -errno),
  * also logged.
  */
-#define EDGETPU_KCI_PAYLOAD_MAX (16 * PAGE_SIZE)
+#define EDGETPU_KCI_PAYLOAD_MAX (2048 * PAGE_SIZE) /* U570: a compiled graph is MBs */
 static u8 edgetpu_kci_payload[EDGETPU_KCI_PAYLOAD_MAX];
 static size_t edgetpu_kci_payload_len;
 
@@ -1119,6 +1121,118 @@ static bool edgetpu_kci_dma_scratch;
 static struct edgetpu_coherent_mem edgetpu_kci_scratch;
 static bool edgetpu_kci_scratch_allocated;
 
+/*
+ * Bring-up: the firmware parses a command's FlatBuffer by physical address,
+ * and it maps low DRAM identity (System RAM below the TPU carveouts), while
+ * host allocations land above 4 GiB and the remapped pool is not mapped at
+ * its physical alias. Ask the buddy allocator for ZONE_DMA32 memory instead
+ * and copy kci_payload into it, so the payload has a firmware-readable
+ * physical address.
+ */
+static struct page *edgetpu_kci_lowpage;
+static struct page *edgetpu_kci_lowpage2;
+static struct page *edgetpu_kci_scan[160];
+static size_t edgetpu_kci_lowpage_size;
+
+/*
+ * Bring-up: a client has to put a VII payload at a physical address for the
+ * firmware to read it (U551), so it needs the page's address back. Read
+ * kci_lowmem for the physical address of the last page allocated.
+ */
+static int edgetpu_kci_lowmem_get(void *data, u64 *val)
+{
+	if (!edgetpu_kci_lowpage)
+		return -ENODATA;
+	*val = page_to_phys(edgetpu_kci_lowpage);
+	return 0;
+}
+
+static int edgetpu_kci_lowmem_set(void *data, u64 val)
+{
+	struct edgetpu_dev *etdev = data;
+	struct page *page = NULL;
+	phys_addr_t pa;
+	size_t size = PAGE_ALIGN(val ? (size_t)val : PAGE_SIZE);
+	unsigned int order;
+
+	if (size > 64 * 1024 * 1024)
+		return -EINVAL;
+	if (edgetpu_kci_lowpage) {
+		if (edgetpu_kci_lowpage2) {
+			__free_pages(edgetpu_kci_lowpage, MAX_PAGE_ORDER);
+			__free_pages(edgetpu_kci_lowpage2, MAX_PAGE_ORDER);
+			edgetpu_kci_lowpage2 = NULL;
+		} else {
+			__free_pages(edgetpu_kci_lowpage,
+				     get_order(edgetpu_kci_lowpage_size));
+		}
+		edgetpu_kci_lowpage = NULL;
+	}
+	order = get_order(size);
+	if (size > (PAGE_SIZE << (MAX_PAGE_ORDER)) &&
+	    size <= (2 * (PAGE_SIZE << (MAX_PAGE_ORDER)))) {
+		enum { BLK_ORDER = MAX_PAGE_ORDER };
+		const unsigned long blk = PAGE_SIZE << BLK_ORDER;
+		int n = 0, j;
+
+		while (n < ARRAY_SIZE(edgetpu_kci_scan)) {
+			struct page *q = alloc_pages(GFP_KERNEL | GFP_DMA32,
+						     BLK_ORDER);
+			phys_addr_t b;
+
+			if (!q)
+				break;
+			b = page_to_phys(q);
+			for (j = 0; j < n; j++) {
+				phys_addr_t a = page_to_phys(edgetpu_kci_scan[j]);
+
+				if (a + blk == b) {
+					page = edgetpu_kci_scan[j];
+					edgetpu_kci_lowpage2 = q;
+					break;
+				}
+				if (b + blk == a) {
+					page = q;
+					edgetpu_kci_lowpage2 = edgetpu_kci_scan[j];
+					break;
+				}
+			}
+			if (page)
+				break;
+			edgetpu_kci_scan[n++] = q;
+		}
+		for (j = 0; j < n; j++)
+			if (edgetpu_kci_scan[j] != page &&
+			    edgetpu_kci_scan[j] != edgetpu_kci_lowpage2)
+				__free_pages(edgetpu_kci_scan[j], BLK_ORDER);
+		if (page) {
+			phys_addr_t p1 = page_to_phys(page);
+			phys_addr_t p2 = page_to_phys(edgetpu_kci_lowpage2);
+
+			edgetpu_kci_lowpage_size = 2 * blk;
+			etdev_info(etdev, "kci pair %pap + %pap after %d blocks\n",
+				   &p1, &p2, n);
+		}
+	}
+	if (!page) {
+		page = alloc_pages(GFP_KERNEL | GFP_DMA32 | __GFP_ZERO, order);
+		if (!page)
+			return -ENOMEM;
+		edgetpu_kci_lowpage_size = PAGE_SIZE << order;
+	}
+	edgetpu_kci_lowpage = page;
+	memcpy(page_address(page), edgetpu_kci_payload,
+	       min_t(size_t, edgetpu_kci_payload_len,
+		     edgetpu_kci_lowpage_size));
+	pa = page_to_phys(page);
+	etdev_info(etdev, "kci_lowmem size %zu phys %pap payload %zu\n",
+		   edgetpu_kci_lowpage_size, &pa, edgetpu_kci_payload_len);
+	return 0;
+}
+
+DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_lowmem, edgetpu_kci_lowmem_get,
+			 edgetpu_kci_lowmem_set, "%llx\n");
+
 static int edgetpu_kci_scratch_set(void *data, u64 val)
 {
 	struct edgetpu_dev *etdev = data;
@@ -1142,8 +1256,10 @@ static int edgetpu_kci_scratch_set(void *data, u64 val)
 	memset(mem.vaddr, 0, mem.size);
 	edgetpu_kci_scratch = mem;
 	edgetpu_kci_scratch_allocated = true;
-	etdev_info(etdev, "kci_scratch size %zu tpu_addr %#llx\n",
-		   size, (unsigned long long)mem.tpu_addr);
+	etdev_info(etdev,
+		   "kci_scratch size %zu vaddr %px dma %pad phys %pap tpu_addr %#llx\n",
+		   size, mem.vaddr, &mem.dma_addr, &mem.phys_addr,
+		   (unsigned long long)mem.tpu_addr);
 	return 0;
 }
 DEFINE_DEBUGFS_ATTRIBUTE(fops_kci_scratch, NULL, edgetpu_kci_scratch_set,
@@ -1265,6 +1381,113 @@ static const struct file_operations kci_result_ops = {
 	.llseek = default_llseek,
 };
 
+static int edgetpu_cmdq_show(struct seq_file *s, void *data)
+{
+	struct edgetpu_dev *etdev = s->private;
+	struct edgetpu_kci *kci = etdev->kci;
+	struct edgetpu_command_element *cmdq;
+	size_t count, i, j;
+	const u32 *w;
+
+	if (!kci)
+		return 0;
+	cmdq = kci->cmd_queue;
+	if (!cmdq)
+		return 0;
+	count = kci->cmd_queue_mem.size / sizeof(*cmdq);
+	if (count > 1024)
+		count = 1024;
+	for (i = 0; i < count; i++) {
+		w = (const u32 *)&cmdq[i];
+		seq_printf(s, "%04zu:", i);
+		for (j = 0; j < sizeof(*cmdq) / sizeof(u32); j++)
+			seq_printf(s, " %08x", w[j]);
+		seq_putc(s, '\n');
+	}
+	return 0;
+}
+
+static int edgetpu_cmdq_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, edgetpu_cmdq_show, inode->i_private);
+}
+
+static const struct file_operations edgetpu_cmdq_ops = {
+	.owner = THIS_MODULE,
+	.open = edgetpu_cmdq_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+static int edgetpu_viiq_show(struct seq_file *s, void *data)
+{
+	struct edgetpu_dev *etdev = s->private;
+	struct edgetpu_device_group *group;
+	struct edgetpu_list_group *l;
+
+	mutex_lock(&etdev->groups_lock);
+	etdev_for_each_group(etdev, l, group) {
+		struct edgetpu_coherent_mem *mem = &group->vii.cmd_queue_mem;
+		struct edgetpu_command_element *cmdq = mem->vaddr;
+		size_t count, i, j;
+		const u32 *w;
+
+		if (!cmdq)
+			continue;
+		count = mem->size / sizeof(*cmdq);
+		if (count > 1024)
+			count = 1024;
+		seq_printf(s, "group vcid=%u context=%u entries=%zu\n",
+			   group->vcid, group->context_id, count);
+		for (i = 0; i < count; i++) {
+			w = (const u32 *)&cmdq[i];
+			seq_printf(s, "%04zu:", i);
+			for (j = 0; j < sizeof(*cmdq) / sizeof(u32); j++)
+				seq_printf(s, " %08x", w[j]);
+			seq_putc(s, '\n');
+		}
+	}
+	mutex_unlock(&etdev->groups_lock);
+	return 0;
+}
+
+static int edgetpu_viiq_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, edgetpu_viiq_show, inode->i_private);
+}
+
+static const struct file_operations edgetpu_viiq_ops = {
+	.owner = THIS_MODULE,
+	.open = edgetpu_viiq_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
+struct seq_file;
+void edgetpu_mobile_image_config_show(struct edgetpu_dev *etdev,
+				      struct seq_file *s);
+
+static int edgetpu_image_config_show(struct seq_file *s, void *data)
+{
+	edgetpu_mobile_image_config_show(s->private, s);
+	return 0;
+}
+
+static int edgetpu_image_config_open(struct inode *inode, struct file *file)
+{
+	return single_open(file, edgetpu_image_config_show, inode->i_private);
+}
+
+static const struct file_operations edgetpu_image_config_ops = {
+	.owner = THIS_MODULE,
+	.open = edgetpu_image_config_open,
+	.read = seq_read,
+	.llseek = seq_lseek,
+	.release = single_release,
+};
+
 static void edgetpu_fs_setup_debugfs(struct edgetpu_dev *etdev)
 {
 	etdev->d_entry =
@@ -1282,6 +1505,12 @@ static void edgetpu_fs_setup_debugfs(struct edgetpu_dev *etdev)
 			    &fops_kci_send);
 	debugfs_create_file("kci_last", 0444, etdev->d_entry, etdev,
 			    &fops_kci_last);
+	debugfs_create_file("cmdq", 0444, etdev->d_entry, etdev,
+			    &edgetpu_cmdq_ops);
+	debugfs_create_file("viiq", 0444, etdev->d_entry, etdev,
+			    &edgetpu_viiq_ops);
+	debugfs_create_file("image_config", 0444, etdev->d_entry, etdev,
+			    &edgetpu_image_config_ops);
 	debugfs_create_file("kci_addr", 0600, etdev->d_entry, etdev,
 			    &fops_kci_addr);
 	debugfs_create_file("kci_payload", 0200, etdev->d_entry, etdev,
@@ -1290,6 +1519,8 @@ static void edgetpu_fs_setup_debugfs(struct edgetpu_dev *etdev)
 			    &fops_kci_scratch);
 	debugfs_create_file("kci_dma", 0200, etdev->d_entry, etdev,
 			    &fops_kci_dma);
+	debugfs_create_file("kci_lowmem", 0200, etdev->d_entry, etdev,
+			    &fops_kci_lowmem);
 	debugfs_create_file("kci_result", 0444, etdev->d_entry, etdev,
 			    &kci_result_ops);
 #ifndef EDGETPU_FEATURE_MOBILE
