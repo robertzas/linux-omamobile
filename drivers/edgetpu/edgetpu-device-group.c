@@ -1632,6 +1632,15 @@ int edgetpu_device_group_unmap(struct edgetpu_device_group *group,
  * the command through its userspace queue, so fix it here before the doorbell
  * instead of relying on libc interposition in each client.
  */
+/*
+ * Bring-up workaround from before the TPU's PASID domains were programmed
+ * into the SysMMU: copy a synced setup payload to a low physical page and
+ * remap its IOVA there. It rewrites any 128 B-4 KiB buffer on sync, so it is
+ * off unless asked for.
+ */
+static bool edgetpu_vii_setup_rewrite;
+module_param_named(vii_setup_rewrite, edgetpu_vii_setup_rewrite, bool, 0644);
+
 static int edgetpu_group_vii_setup_payload(struct edgetpu_device_group *group,
 					   struct edgetpu_mapping *map,
 					   const struct edgetpu_sync_ioctl *arg)
@@ -1741,7 +1750,7 @@ int edgetpu_device_group_sync_buffer(struct edgetpu_device_group *group,
 	hmap = container_of(map, struct edgetpu_host_map, map);
 	ret = group_sync_host_map(group, hmap, arg->offset, arg->size, dir,
 				  arg->flags & EDGETPU_SYNC_FOR_CPU);
-	if (!ret)
+	if (!ret && edgetpu_vii_setup_rewrite)
 		ret = edgetpu_group_vii_setup_payload(group, map, arg);
 unlock_mapping:
 	edgetpu_mapping_unlock(&group->host_mappings);
